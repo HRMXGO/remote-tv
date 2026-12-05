@@ -118,6 +118,9 @@ if [ ! -f "$DEFAULTS" ]; then
 RTV_GPU_UTIL=0.40
 RTV_MAX_LEN=32768
 RTV_IMAGE=vllm/vllm-openai:nightly
+# More vllm serve flags, e.g. the recipe's DSpark speculative decoding (faster replies, more memory):
+# RTV_EXTRA_ARGS='--speculative-config {"method":"dspark","num_speculative_tokens":7,"draft_sample_method":"probabilistic"}'
+RTV_EXTRA_ARGS=
 EOV
 else
   step "settings: keeping $DEFAULTS"

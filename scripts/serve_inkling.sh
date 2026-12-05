@@ -6,7 +6,8 @@
 #   RTV_SERVE=venv scripts/serve_inkling.sh /path/to/Inkling-2-Mini   # vllm installed in a venv
 #
 # Env: RTV_HOST (default: Tailscale IP), RTV_PORT (8000), RTV_MAX_LEN, RTV_GPU_UTIL,
-# RTV_IMAGE (docker image, default vllm/vllm-openai:nightly), RTV_CONTAINER (rtv-inkling).
+# RTV_IMAGE (docker image, default vllm/vllm-openai:nightly), RTV_CONTAINER (rtv-inkling),
+# RTV_EXTRA_ARGS (more vllm serve flags, split on spaces, e.g. a compact --speculative-config JSON).
 # On the DGX Spark, deploy/spark/rtv-ai-manager.py runs this on demand (deploy/spark/README.md).
 #
 # Flags follow the official vLLM recipe (recipes.vllm.ai/thinkingmachines/Inkling-2-Mini):
@@ -30,6 +31,8 @@ ARGS=(--served-model-name inkling-2-mini
       --reasoning-parser inkling
       --enable-auto-tool-choice
       --tool-call-parser inkling)
+read -r -a EXTRA <<< "${RTV_EXTRA_ARGS:-}"
+ARGS+=(${EXTRA[@]+"${EXTRA[@]}"})
 
 echo "Serving $MODEL_DIR as 'inkling-2-mini' on http://$HOST:$PORT/v1"
 if [ "${RTV_SERVE:-docker}" = venv ]; then

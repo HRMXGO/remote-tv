@@ -31,7 +31,7 @@ What it writes:
 | Path | What |
 |---|---|
 | `/opt/rtv-ai/` | `rtv-ai-manager.py`, `serve_inkling.sh`, this README |
-| `/etc/default/rtv-ai` | `RTV_GPU_UTIL` (memory share, default 0.40), `RTV_MAX_LEN`, `RTV_IMAGE`; kept on reinstall |
+| `/etc/default/rtv-ai` | `RTV_GPU_UTIL` (memory share, default 0.40), `RTV_MAX_LEN`, `RTV_IMAGE`, `RTV_EXTRA_ARGS`; kept on reinstall |
 | `/etc/systemd/system/rtv-ai-manager.service` | runs as you (`User=`), `Restart=always`, after Tailscale and docker |
 
 The service runs as the user who ran `sudo`, who must be in the `docker` group
