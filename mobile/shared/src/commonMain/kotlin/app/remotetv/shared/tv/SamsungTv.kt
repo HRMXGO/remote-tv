@@ -60,7 +60,7 @@ class SamsungTv(
         peerCert = { lastPeerCert }, resetPeerCert = { lastPeerCert = null })
     private val keyLock = Mutex()
     private var lastKeyAt = 0L
-    private var textSession = false
+    private var textSession: Int? = null   // remote.imeSession the broadcast was sent for
     private var lastLaunched: String? = null
     private var appsCache: List<AppInfo>? = null
     private var wakeSentAt: Long? = null
@@ -324,33 +324,53 @@ class SamsungTv(
         val args = jsonOf("text" to if (text.isNotEmpty()) "<redacted>" else "", "submit" to submit)
         if (!ensureWs()) return@on r("type_text", args, Status.FAILED, "samsung_ws", "not connected",
             "delivered" to false, "method" to "network_text")
+        // network_text reaches only the TV's own keyboard: send nothing unless the TV reported it open.
+        if (!remote.imeOpen) return@on r("type_text", args, Status.FAILED, "samsung_ws", KEYBOARD_CLOSED,
+            "delivered" to false, "method" to "network_text", "ime_open" to false, "reason" to "keyboard_closed")
         try {
-            if (cfg.textReceivedBroadcast && !textSession)
+            // Once per TV keyboard: a 2020 TU7000 ignored text without it and closed the field.
+            if (cfg.textReceivedBroadcast && textSession != remote.imeSession)
                 remote.send(jsonOf("method" to "ms.channel.emit",
                     "params" to mapOf("event" to "custom.remote.textReceived", "to" to "broadcast")))
-            textSession = true
-            if (text.isNotEmpty())
+            textSession = remote.imeSession
+            if (text.isNotEmpty()) {
                 remote.send(jsonOf("method" to "ms.remote.control", "params" to mapOf(
                     "Cmd" to Base64.encode(text.encodeToByteArray()), "DataOfCmd" to "base64",
                     "TypeOfRemote" to "SendInputString")))
+                remote.textSentAt = monoMs()
+            }
         } catch (e: NotConnected) {
             return@on r("type_text", args, Status.FAILED, "samsung_ws", e.message ?: "", "delivered" to false,
                 "method" to "network_text")
         }
+        var committed = false
         if (submit) {
-            val res = endTextImpl()
-            if (res.status == Status.FAILED) return@on r("type_text", args, Status.SENT_UNVERIFIED, "samsung_ws",
-                "text sent; submit failed", "delivered" to true, "method" to "network_text")
+            // That set also commits the text and closes the field by itself; then submit sends nothing more.
+            committed = text.isNotEmpty() && fieldClosed(cfg.textCommitWaitMs)
+            if (committed) textSession = null
+            else {
+                val res = endTextImpl()
+                if (res.status == Status.FAILED) return@on r("type_text", args, Status.SENT_UNVERIFIED, "samsung_ws",
+                    "text sent; submit failed", "delivered" to true, "method" to "network_text")
+            }
         }
-        r("type_text", args, Status.SENT_UNVERIFIED, "samsung_ws", "sent", "delivered" to true,
-            "method" to "network_text", "ime_open" to remote.imeOpen)
+        r("type_text", args, Status.SENT_UNVERIFIED, "samsung_ws",
+            if (committed) "typed; the TV closed its keyboard" else "sent", "delivered" to true,
+            "method" to "network_text", "ime_open" to remote.imeOpen, "committed" to committed)
+    }
+
+    /** True once the TV closes its keyboard (it committed the text), within [timeoutMs]. */
+    private suspend fun fieldClosed(timeoutMs: Long): Boolean {
+        val deadline = monoMs() + timeoutMs
+        while (remote.imeOpen && monoMs() < deadline) delay(50)
+        return !remote.imeOpen
     }
 
     /** Submit / close the TV keyboard (SendInputEnd, or Enter per profile). */
     suspend fun endText(): StepResult = on { endTextImpl() }
 
     private suspend fun endTextImpl(): StepResult {
-        textSession = false
+        textSession = null
         if (cfg.textSubmit == "enter") return sendKeyImpl("KEY_ENTER")
         if (!ensureWs()) return r("end_text", JsonObject(emptyMap()), Status.FAILED, "samsung_ws", "not connected", "delivered" to false)
         try {
@@ -537,3 +557,7 @@ class SamsungTv(
             StepResult(ToolCall(name, args), status, channel, detail, jsonOf(*data))
     }
 }
+
+/** Typed text with the TV's own keyboard closed: said instead of a silent "sent" (same text as the hub). */
+internal const val KEYBOARD_CLOSED = "The TV keyboard isn't open. Open a search box on the TV first. Apps with their own " +
+    "keyboard, like YouTube and Netflix, can't take phone typing."

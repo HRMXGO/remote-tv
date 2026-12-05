@@ -106,6 +106,10 @@ class BrainE2eTest {
         }
         assertEquals(80, simState(sim)["volume"]!!.jsonPrimitive.int)
 
+        // Typing needs the TV's own keyboard open (network_text reaches nothing else).
+        assertEquals(Status.FAILED, b.tool("type_text", jsonOf("text" to "hello", "submit" to false)).status)
+        sim.post("/_sim/ime", """{"open":true}""")
+        delay(150)
         val t = b.tool("type_text", jsonOf("text" to "hello", "submit" to false))
         assertTrue(t.status == Status.SENT_UNVERIFIED || t.status == Status.VERIFIED, t.detail)
     }

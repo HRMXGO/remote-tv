@@ -38,6 +38,13 @@ class ButtonLogicTest {
         assertNull(ButtonLogic.shownVolume(35, linked.copy(volume = null, tv = LinkState.UNREACHABLE)))
     }
 
+    @Test fun typesLiveOnlyWithTheGadgetKeyboard() {
+        // The TV's own keyboard commits the first string it gets and closes (real TV, 2026-12-05),
+        // so typing "l" would close the search box: send once on Submit instead.
+        assertFalse(ButtonLogic.typesLive(listOf("network_text")))
+        assertTrue(ButtonLogic.typesLive(listOf("network_text", "hid_typing")))
+    }
+
     @Test fun inputsRejectUnknownPorts() {
         // "volume 15" typed into the inputs field created an input "VOLUME15".
         assertEquals(listOf("VOLUME15"), AppSettings.invalidInputs("volume 15 "))

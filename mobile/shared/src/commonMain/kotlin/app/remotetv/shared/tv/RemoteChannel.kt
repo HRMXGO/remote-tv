@@ -58,6 +58,11 @@ internal class RemoteChannel(
     var state: String = ConnState.IDLE
         private set
     var imeOpen = false
+    /** +1 per ms.remote.imeStart (a new TV keyboard). */
+    var imeSession = 0
+        private set
+    /** [monoMs] of our last SendInputString. */
+    var textSentAt: Long? = null
     var certChanged = false
     var lastRx: Long? = null
     private var ws: DefaultClientWebSocketSession? = null
@@ -236,8 +241,16 @@ internal class RemoteChannel(
 
     private fun dispatch(data: JsonObject) {
         val event = data["event"].str ?: ""
-        if (event == "ms.remote.imeStart") imeOpen = true
-        else if (event == "ms.remote.imeEnd") imeOpen = false
+        when (event) {
+            "ms.remote.imeStart" -> { imeOpen = true; imeSession++; textSentAt = null }
+            "ms.remote.imeEnd" -> imeOpen = false
+            // 2020 TU7000: typed text is committed at once and the field closes, with imeDone and no
+            // imeEnd. imeDone also comes when a keyboard opens, so only one soon after our text counts.
+            "ms.remote.imeDone" -> {
+                val sent = textSentAt
+                if (sent != null && monoMs() - sent <= TEXT_COMMIT_WINDOW_MS) { imeOpen = false; textSentAt = null }
+            }
+        }
         waiters.remove(event)?.forEach { it.complete(data) }
         emit(event, data)
     }
@@ -308,6 +321,9 @@ internal class RemoteChannel(
         ws?.let { try { it.close() } catch (_: Throwable) {} }
     }
 }
+
+/** ms.remote.imeDone this soon after our SendInputString means the TV took the text and closed the field. */
+internal const val TEXT_COMMIT_WINDOW_MS = 2000L
 
 /** The detail of the [PairingException] thrown when the TV said nothing for [TvConfig.allowTimeoutMs]. */
 internal const val ALLOW_TIMED_OUT = "allow prompt timed out"

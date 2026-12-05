@@ -30,6 +30,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import app.remotetv.android.RemoteTvApp
 
 enum class Screen { REMOTE, SETUP, SETTINGS }
 
@@ -40,6 +41,17 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
         setContent { RemoteTheme { App(vm) } }
+    }
+
+    // The remote on screen keeps the AI model warm while it is used; in the background it sends nothing.
+    override fun onStart() {
+        super.onStart()
+        (application as RemoteTvApp).holder.brain.setForeground(true)
+    }
+
+    override fun onStop() {
+        (application as RemoteTvApp).holder.brain.setForeground(false)
+        super.onStop()
     }
 }
 

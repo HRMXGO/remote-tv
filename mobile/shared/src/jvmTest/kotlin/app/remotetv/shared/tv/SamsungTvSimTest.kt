@@ -301,6 +301,35 @@ class SamsungTvSimTest {
         assertEquals(listOf("ms.remote.imeStart", "ms.remote.imeEnd"), imes)
         assertEquals("<redacted>", r.tool.args["text"].str)
         assertEquals(1, sim.log().count { it["kind"].str == "text_received_broadcast" })
+        // Keyboard closed: nothing is sent, and the user is told why.
+        val n = sim.log().size
+        val closed = tv.sendText("x")
+        assertEquals(Status.FAILED, closed.status)
+        assertEquals("keyboard_closed", closed.data["reason"].str)
+        assertTrue("search box" in closed.detail)
+        assertTrue(sim.log().drop(n).none { it["kind"].str in setOf("text", "text_received_broadcast") })
+    }
+
+    // Real TV (2020 TU7000, 2026-12-05): text lands only after a textReceived broadcast in the same
+    // keyboard session (one from an earlier keyboard was not enough: the TV left the search box), then
+    // the TV commits it and closes the field (imeDone, no imeEnd). Hub: test_text_on_a_tv_that_commits_at_once.
+    @Test fun textOnATvThatCommitsAtOnce() = withSim(cfg = { it.copy(textCommitWaitMs = 300) }) { sim, tv, _ ->
+        sim.post("/_sim/faults", """{"text_needs_broadcast":true,"commit_on_text":true}""")
+        sim.post("/_sim/ime", """{"open":true}""")
+        delay(150)
+        val r = tv.sendText("lofi", submit = true)
+        assertEquals(Status.SENT_UNVERIFIED, r.status)
+        assertEquals(true, r.data["committed"].bool)
+        assertEquals("typed; the TV closed its keyboard", r.detail)
+        assertFalse(tv.imeOpen)
+        assertEquals(listOf("lofi"), (sim.state()["submitted"] as JsonArray).map { it.str })
+        assertTrue(sim.log().none { it["kind"].str == "text_end" })          // no SendInputEnd after a commit
+        // A second TV keyboard: the broadcast goes again before its first text.
+        sim.post("/_sim/ime", """{"open":true}""")
+        delay(150)
+        tv.sendText("beats", submit = true)
+        assertEquals(listOf("lofi", "beats"), (sim.state()["submitted"] as JsonArray).map { it.str })
+        assertEquals(2, sim.log().count { it["kind"].str == "text_received_broadcast" })
     }
 
     @Test fun pointerMoves() = withSim { sim, tv, _ ->

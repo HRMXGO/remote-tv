@@ -46,7 +46,10 @@ class SamsungConfig:
     # queued requests wait for each other), so it gets its own, longer timeout.
     app_status_timeout_s: float = 5.0
     # text entry (6.9)
-    text_received_broadcast: bool = True    # send custom.remote.textReceived before first text
+    text_received_broadcast: bool = True    # send custom.remote.textReceived once per TV keyboard
+    # On submit, wait this long for the TV to commit the text and close its field by itself
+    # (2020 TU7000: ~0.5 s); only if it doesn't, send SendInputEnd / Enter.
+    text_commit_wait_s: float = 1.5
     text_submit: str = "input_end"          # input_end | enter
     # audio output decides what "volume" means (6.7): tv_speakers | audio_system | other | unknown
     audio_output: str = "tv_speakers"

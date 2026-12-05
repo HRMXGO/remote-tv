@@ -239,14 +239,39 @@ async def test_text_entry_network_text():
         assert not drv.ime_open and imes == ["ms.remote.imeStart", "ms.remote.imeEnd"]
         assert sum(e["kind"] == "text_received_broadcast" for e in sim.log) == 1
         assert r.tool.args["text"] == "<redacted>"   # never log typed text
-        # keyboard closed: still sent, but flagged
+        # keyboard closed: nothing is sent, and the user is told why
+        n = len(sim.log)
         r = await drv.send_text("x")
-        assert r.data["ime_open"] is False
+        assert r.status == Status.FAILED and r.data["reason"] == "keyboard_closed"
+        assert r.data["delivered"] is False and "search box" in r.detail
+        assert not [e for e in sim.log[n:] if e["kind"] in ("text", "text_received_broadcast")]
+
+
+async def test_text_on_a_tv_that_commits_at_once():
+    # Real TV (2020 TU7000, 2026-12-05): text lands only after a textReceived broadcast in the same
+    # keyboard session (a session-wide broadcast from an earlier keyboard was not enough: the TV
+    # left the search box), then the TV commits it and closes the field (imeDone, no imeEnd).
+    async with sim_and_driver() as (sim, drv):
+        sim.opts.text_needs_broadcast = sim.opts.commit_on_text = True
+        await sim.set_ime(True)
+        await asyncio.sleep(0.05)
+        r = await drv.send_text("lofi", submit=True)
+        assert r.status == Status.SENT_UNVERIFIED and r.data["committed"] is True
+        assert r.detail == "typed; the TV closed its keyboard" and not drv.ime_open
+        assert sim.state.submitted == ["lofi"]
+        assert not [e for e in sim.log if e["kind"] == "text_end"]       # no SendInputEnd after a commit
+        # A second TV keyboard: the broadcast goes again before its first text.
+        await sim.set_ime(True)
+        await asyncio.sleep(0.05)
+        await drv.send_text("beats", submit=True)
+        assert sim.state.submitted == ["lofi", "beats"]
+        assert sum(e["kind"] == "text_received_broadcast" for e in sim.log) == 2
 
 
 async def test_text_submit_with_enter_profile():
     async with sim_and_driver(cfg_kw={"text_submit": "enter"}) as (sim, drv):
         await sim.set_ime(True)
+        await asyncio.sleep(0.05)
         await drv.send_text("abc", submit=True)
         await asyncio.sleep(0.05)
         assert sim.state.submitted == ["abc"] and keys(sim)[-1]["key"] == "KEY_ENTER"

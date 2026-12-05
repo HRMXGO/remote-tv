@@ -38,6 +38,8 @@ class ConnState(str, Enum):
     CLOSED = "closed"
 
 
+# ms.remote.imeDone this soon after our SendInputString means the TV took the text and closed the field.
+TEXT_COMMIT_WINDOW_S = 2.0
 # Detail of the PairingError raised when the TV said nothing for allow_timeout_s.
 ALLOW_TIMED_OUT = "allow prompt timed out"
 # Reconnects give up after this many silent sockets in a row with a stored token (each takes
@@ -67,6 +69,8 @@ class RemoteChannel:
         self._probe = probe           # REST reachability check used while the TV sleeps
         self.state = ConnState.IDLE
         self.ime_open = False
+        self.ime_session = 0                     # +1 per ms.remote.imeStart (a new TV keyboard)
+        self.text_sent_at: float | None = None   # loop time of our last SendInputString
         self.cert_changed = False
         self.last_rx: float | None = None
         self._ws: aiohttp.ClientWebSocketResponse | None = None
@@ -255,8 +259,17 @@ class RemoteChannel:
         event = data.get("event") or ""
         if event == "ms.remote.imeStart":
             self.ime_open = True
+            self.ime_session += 1
+            self.text_sent_at = None
         elif event == "ms.remote.imeEnd":
             self.ime_open = False
+        elif event == "ms.remote.imeDone":
+            # 2020 TU7000: typed text is committed at once and the field closes, with imeDone and
+            # no imeEnd. imeDone also comes when a keyboard opens, so only one soon after our text counts.
+            sent = self.text_sent_at
+            if sent is not None and asyncio.get_running_loop().time() - sent <= TEXT_COMMIT_WINDOW_S:
+                self.ime_open = False
+                self.text_sent_at = None
         for fut in self._waiters.pop(event, []):
             if not fut.done():
                 fut.set_result(data)

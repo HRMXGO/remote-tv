@@ -133,7 +133,10 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     // ---- keyboard to the TV (whole field, debounced 50 ms; v4 6.9) -------------------------
+    /** Live typing only with the gadget's USB keyboard. The TV's own keyboard (network_text) takes
+     *  the text once, on Submit: a 2020 TU7000 commits the first string it gets and closes the field. */
     fun keyboardChanged(text: String) {
+        if (!ButtonLogic.typesLive(caps.value.textMethods)) return
         textJob?.cancel()
         textJob = viewModelScope.launch { delay(50); brain.text(text, submit = false) }
     }

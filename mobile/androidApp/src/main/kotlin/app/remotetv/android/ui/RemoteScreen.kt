@@ -353,8 +353,9 @@ private fun KeyboardSheet(vm: RemoteViewModel, methods: List<String>, onDismiss:
         Column(Modifier.padding(16.dp).imePadding(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text("Type on the TV", style = MaterialTheme.typography.titleMedium)
             Text(
-                "Method: " + (methods.joinToString(" / ").ifEmpty { "TV keyboard (network_text)" }) +
-                    ". The TV's on-screen keyboard must be open for TV-keyboard typing.",
+                if (ButtonLogic.typesLive(methods)) "Types on the TV as you type, through the gadget's USB keyboard."
+                else "Open a search box on the TV, type here, then Submit. Apps with their own keyboard, " +
+                    "like YouTube and Netflix, can't take phone typing.",
                 style = MaterialTheme.typography.bodySmall,
             )
             OutlinedTextField(

@@ -30,6 +30,10 @@ VALID_PRESS = ("Click", "Press", "Release")
 WAKE_WINDOW_S = 120.0  # an unreachable->answering transition this soon after WoL is "strong"
 
 
+KEYBOARD_CLOSED = ("The TV keyboard isn't open. Open a search box on the TV first. Apps with their own "
+                   "keyboard, like YouTube and Netflix, can't take phone typing.")
+
+
 def _r(name: str, args: dict[str, Any], status: Status, channel: str | None, detail: str = "",
        **data: Any) -> StepResult:
     return StepResult(tool=ToolCall(name, args), status=status, channel=channel, detail=detail,
@@ -47,7 +51,7 @@ class SamsungTVDriver:
         self.remote = RemoteChannel(cfg, self.tokens, self._session, self._emit, self._probe)
         self._key_lock = asyncio.Lock()
         self._last_key_at = 0.0
-        self._text_session = False
+        self._text_session: int | None = None   # remote.ime_session the broadcast was sent for
         self._last_launched: str | None = None
         self._apps_cache: list[AppInfo] | None = None
         self._wake_sent_at: float | None = None
@@ -349,36 +353,60 @@ class SamsungTVDriver:
 
     # ------------------------------------------------------------------ text
     async def send_text(self, text: str, *, submit: bool = False) -> StepResult:
-        """network_text (6.9): sends the whole string (replaces the TV keyboard field)."""
+        """network_text (6.9): sends the whole string (replaces the TV keyboard field).
+
+        It reaches only the TV's own keyboard, so nothing is sent unless the TV reported it open
+        (ms.remote.imeStart). The textReceived broadcast goes once per TV keyboard: a 2020 TU7000
+        ignored text without it and closed the field. That set also commits the text and closes the
+        field by itself (imeDone); then submit sends nothing more."""
         args = {"text": "<redacted>" if text else "", "submit": submit}
         if not await self._ensure_ws():
             return _r("type_text", args, Status.FAILED, "samsung_ws", "not connected",
                       delivered=False, method="network_text")
+        if not self.remote.ime_open:
+            return _r("type_text", args, Status.FAILED, "samsung_ws", KEYBOARD_CLOSED,
+                      delivered=False, method="network_text", ime_open=False, reason="keyboard_closed")
         try:
-            if self.cfg.text_received_broadcast and not self._text_session:
+            if self.cfg.text_received_broadcast and self._text_session != self.remote.ime_session:
                 await self.remote.send({"method": "ms.channel.emit",
                                         "params": {"event": "custom.remote.textReceived",
                                                    "to": "broadcast"}})
-            self._text_session = True
+            self._text_session = self.remote.ime_session
             if text:
                 await self.remote.send({
                     "method": "ms.remote.control",
                     "params": {"Cmd": base64.b64encode(text.encode("utf-8")).decode(),
                                "DataOfCmd": "base64", "TypeOfRemote": "SendInputString"}})
+                self.remote.text_sent_at = asyncio.get_running_loop().time()
         except NotConnected as e:
             return _r("type_text", args, Status.FAILED, "samsung_ws", str(e), delivered=False,
                       method="network_text")
+        committed = False
         if submit:
-            r = await self.end_text()
-            if r.status == Status.FAILED:
-                return _r("type_text", args, Status.SENT_UNVERIFIED, "samsung_ws",
-                          "text sent; submit failed", delivered=True, method="network_text")
-        return _r("type_text", args, Status.SENT_UNVERIFIED, "samsung_ws", "sent",
-                  delivered=True, method="network_text", ime_open=self.remote.ime_open)
+            committed = bool(text) and await self._field_closed(self.cfg.text_commit_wait_s)
+            if committed:
+                self._text_session = None
+            else:
+                r = await self.end_text()
+                if r.status == Status.FAILED:
+                    return _r("type_text", args, Status.SENT_UNVERIFIED, "samsung_ws",
+                              "text sent; submit failed", delivered=True, method="network_text")
+        return _r("type_text", args, Status.SENT_UNVERIFIED, "samsung_ws",
+                  "typed; the TV closed its keyboard" if committed else "sent",
+                  delivered=True, method="network_text", ime_open=self.remote.ime_open,
+                  committed=committed)
+
+    async def _field_closed(self, timeout: float) -> bool:
+        """True once the TV closes its keyboard (it committed the text), within [timeout]."""
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + timeout
+        while self.remote.ime_open and loop.time() < deadline:
+            await asyncio.sleep(0.05)
+        return not self.remote.ime_open
 
     async def end_text(self) -> StepResult:
         """Submit / close the TV keyboard (SendInputEnd, or Enter per profile)."""
-        self._text_session = False
+        self._text_session = None
         if self.cfg.text_submit == "enter":
             return await self.send_key("KEY_ENTER")
         if not await self._ensure_ws():

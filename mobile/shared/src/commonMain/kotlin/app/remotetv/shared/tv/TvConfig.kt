@@ -38,7 +38,10 @@ data class TvConfig(
     // queued requests wait for each other), so it gets its own, longer timeout.
     val appStatusTimeoutMs: Long = 5000,
     // text entry (6.9)
-    val textReceivedBroadcast: Boolean = true,
+    val textReceivedBroadcast: Boolean = true,  // custom.remote.textReceived once per TV keyboard
+    // On submit, wait this long for the TV to commit the text and close its field by itself
+    // (2020 TU7000: ~0.5 s); only if it doesn't, send SendInputEnd / Enter.
+    val textCommitWaitMs: Long = 1500,
     val textSubmit: String = "input_end",    // input_end | enter
     // audio output decides what "volume" means (6.7): tv_speakers | audio_system | other | unknown
     val audioOutput: String = "tv_speakers",

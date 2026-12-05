@@ -46,6 +46,7 @@ async def test_text_entry_network(tmp_path):
         hub = await start_hub(tmp_path, drv)
         s = Rec()
         await sim.set_ime(True)
+        await asyncio.sleep(0.05)                 # the TV's imeStart reaches the driver
         await send(hub, s, "kbd.open")
         k = s.last("kbd.state")["kbd_session"]
         await send(hub, s, "cmd.text", {"kbd_session": k, "rev": 1, "text": "star"})
