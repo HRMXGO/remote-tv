@@ -5,6 +5,10 @@
 #   scripts/serve_inkling.sh /path/to/Inkling-2-Mini            # docker (default)
 #   RTV_SERVE=venv scripts/serve_inkling.sh /path/to/Inkling-2-Mini   # vllm installed in a venv
 #
+# Env: RTV_HOST (default: Tailscale IP), RTV_PORT (8000), RTV_MAX_LEN, RTV_GPU_UTIL,
+# RTV_IMAGE (docker image, default vllm/vllm-openai:nightly), RTV_CONTAINER (rtv-inkling).
+# On the DGX Spark, deploy/spark/rtv-ai-manager.py runs this on demand (deploy/spark/README.md).
+#
 # Flags follow the official vLLM recipe (recipes.vllm.ai/thinkingmachines/Inkling-2-Mini):
 # vLLM nightly (>= 0.35.0), --reasoning-parser inkling, --enable-auto-tool-choice,
 # --tool-call-parser inkling. Context is capped to keep memory for the KV cache; the hub's
@@ -35,5 +39,5 @@ else
   exec docker run --rm --name "${RTV_CONTAINER:-rtv-inkling}" --gpus all --ipc=host \
     -p "$HOST:$PORT:8000" \
     -v "$MODEL_DIR:/model:ro" \
-    vllm/vllm-openai:nightly /model --port 8000 "${ARGS[@]}"
+    "${RTV_IMAGE:-vllm/vllm-openai:nightly}" /model --port 8000 "${ARGS[@]}"
 fi
