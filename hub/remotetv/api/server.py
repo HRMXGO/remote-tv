@@ -9,7 +9,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-from aiohttp import WSMsgType, web
+from aiohttp import WSCloseCode, WSMsgType, web
 
 from ..core.clock import hub_ms
 from ..core.coordinator import ApiError
@@ -25,6 +25,7 @@ HTTP_STATUS = {"E_AUTH": 401, "E_FORBIDDEN": 403, "E_PROTO_VERSION": 426, "E_BAD
                "E_TV_UNREACHABLE": 503, "E_CHANNEL_DOWN": 503, "E_PROVIDER": 502, "E_INTERNAL": 500}
 MAX_FRAME = 64 * 1024
 HELLO_TIMEOUT_S = 5.0
+WS_CLOSE_S = 2.0           # per session at shutdown: send GOING_AWAY, then drop the connection
 
 HUB_KEY: web.AppKey["HubServer"] = web.AppKey("hubserver")
 
@@ -69,6 +70,8 @@ class HubServer:
         self._ips = local_ips()
         self._ips_at = time.monotonic()
         self.web_root = self.cfg.web_root
+        self._sockets: set[web.WebSocketResponse] = set()     # open sessions, closed at shutdown
+        self._tasks: set[asyncio.Task[None]] = set()           # in-flight session frames
 
     # ---- pairing console ----------------------------------------------------------
     def open_pairing(self, announce: bool = True) -> dict[str, str]:
@@ -243,7 +246,6 @@ class HubServer:
         if pre is not None and pre[1] != "full":
             pre = None
         session: WsSession | None = None
-        tasks: set[asyncio.Task[None]] = set()
         coord = self.hub.coordinator
 
         async def send_err(code: str, msg: str, re: str | None = None) -> None:
@@ -252,6 +254,7 @@ class HubServer:
                 frame["re"] = re
             await ws.send_str(json.dumps(frame))
 
+        self._sockets.add(ws)
         try:
             while True:
                 try:
@@ -309,14 +312,32 @@ class HubServer:
                 if t == "session.hello":
                     continue
                 task = asyncio.get_running_loop().create_task(coord.handle(session, frame))
-                tasks.add(task)
-                task.add_done_callback(tasks.discard)
+                self._tasks.add(task)
+                task.add_done_callback(self._tasks.discard)
         finally:
+            self._sockets.discard(ws)
             if session is not None:
                 coord.remove_session(session)
             if not ws.closed:
                 await ws.close()
         return ws
+
+    async def close_sessions(self, app: web.Application) -> None:
+        """on_shutdown (Ctrl-C). aiohttp has already stopped reading every connection, so an open
+        session would sit in receive() until the heartbeat gave up (~45 s) with runner.cleanup()
+        waiting on it. Cancel in-flight frames and tell each phone the hub is going away."""
+        for t in list(self._tasks):
+            t.cancel()
+
+        async def close(ws: web.WebSocketResponse) -> None:
+            try:   # wakes the handler's receive(); bounded: a phone that stopped reading stalls the drain
+                await asyncio.wait_for(ws.close(code=WSCloseCode.GOING_AWAY, message=b"hub stopping"), WS_CLOSE_S)
+            except (asyncio.TimeoutError, ConnectionError):
+                pass   # runner cleanup force-closes the connection next
+
+        await asyncio.gather(*(close(ws) for ws in list(self._sockets)))
+        if self._tasks:
+            await asyncio.wait(list(self._tasks), timeout=WS_CLOSE_S)
 
     # ---- static web app ------------------------------------------------------------
     async def index(self, request: web.Request) -> web.StreamResponse:
@@ -328,6 +349,7 @@ class HubServer:
     def build_app(self) -> web.Application:
         app = web.Application(middlewares=[self.guard], client_max_size=MAX_FRAME)
         app[HUB_KEY] = self
+        app.on_shutdown.append(self.close_sessions)
         r = app.router
         r.add_get("/v1/health", self.health)
         r.add_get("/v1/cert.pem", self.cert)

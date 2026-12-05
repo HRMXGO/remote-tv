@@ -3,10 +3,13 @@ from __future__ import annotations
 
 import asyncio
 import json
+import time
 from contextlib import asynccontextmanager
 
 import pytest
+from aiohttp import ClientSession, WSCloseCode, WSMsgType
 from aiohttp.test_utils import TestClient, TestServer
+from aiohttp.web import AppRunner, TCPSite
 
 from _brain_util import start_hub
 from remotetv.api.server import HubServer
@@ -167,6 +170,44 @@ async def test_static_web_served(tmp_path):
         assert r.status == 200
         r = await client.get("/../secrets/devices.json")
         assert r.status in (403, 404)
+
+
+async def test_shutdown_closes_open_sessions(tmp_path):
+    """Ctrl-C with a phone connected: aiohttp stops reading every connection before on_shutdown,
+    so the hub must close the session itself (GOING_AWAY) and cancel its in-flight frames; left
+    alone, runner.cleanup() waited for the heartbeat (~45 s). aiohttp's default 60 s
+    shutdown_timeout here, so only HubServer.close_sessions can make this fast."""
+    tv = FakeTV()
+    hub = await start_hub(tmp_path, tv)
+    srv = HubServer(hub)
+    runner = AppRunner(srv.build_app(), access_log=None)
+    await runner.setup()
+    await TCPSite(runner, "127.0.0.1", 0).start()
+    url = f"http://127.0.0.1:{runner.addresses[0][1]}"
+    try:
+        async with ClientSession() as http:
+            r = await http.post(url + "/v1/pair", json={"secret": srv.pairing.open()[0]})
+            cred = await r.json()
+            ws = await http.ws_connect(url + "/v1/ws")
+            await ws.send_json({"v": 1, "t": "session.hello", "id": "h1",
+                                "body": {"proto": [1], "device_name": "Web", "credential": cred["full_credential"]}})
+            await recv(ws, "session.welcome")
+            tv.key_delay_s = 60.0          # a command the TV is slow to take: still in flight at Ctrl-C
+            await ws.send_json({"v": 1, "t": "cmd.key", "id": "k1", "body": {"key": "up", "action": "tap"}})
+            await asyncio.sleep(0.2)
+            assert srv._tasks and srv._sockets
+            t0 = time.monotonic()
+            await asyncio.wait_for(runner.cleanup(), 5.0)
+            assert time.monotonic() - t0 < 3.0
+            while (msg := await asyncio.wait_for(ws.receive(), 3.0)).type not in (
+                    WSMsgType.CLOSE, WSMsgType.CLOSED, WSMsgType.ERROR):
+                pass
+            assert msg.type == WSMsgType.CLOSE and msg.data == WSCloseCode.GOING_AWAY, msg
+            assert not srv._tasks and not srv._sockets and not hub.coordinator.sessions
+    finally:
+        if runner.server is not None:
+            await runner.cleanup()
+        await hub.stop()
 
 
 def test_json_frames_compact():
