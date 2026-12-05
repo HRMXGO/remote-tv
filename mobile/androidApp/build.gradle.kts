@@ -56,10 +56,6 @@ android {
 
 kotlin {
     jvmToolchain(17)
-    compilerOptions {
-        // LiteRT-LM and ML Kit GenAI ship Kotlin 2.4 metadata; the repo's compiler is older.
-        freeCompilerArgs.add("-Xskip-metadata-version-check")
-    }
 }
 
 dependencies {
