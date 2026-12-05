@@ -106,7 +106,7 @@ def shorthand_providers(cfg: dict[str, Any]) -> list[dict[str, Any]]:
     return [entry]
 
 
-_WAKE_KEYS = {"url", "keepalive_s", "timeout_s"}
+_WAKE_KEYS = {"url", "keepalive_s", "timeout_s", "active_window_s"}
 
 
 def build_waker(cfg: dict[str, Any] | None) -> AIWaker | None:
@@ -122,9 +122,10 @@ def build_waker(cfg: dict[str, Any] | None) -> AIWaker | None:
     if not isinstance(url, str) or not url.startswith(("http://", "https://")):
         raise ValueError("[ai.wake] url must be the AI manager's address, e.g. \"http://100.x.y.z:8090\"")
     keepalive_s, timeout_s = float(cfg.get("keepalive_s", 300)), float(cfg.get("timeout_s", 3))
-    if keepalive_s <= 0 or timeout_s <= 0:
-        raise ValueError("[ai.wake] keepalive_s and timeout_s must be > 0")
-    return AIWaker(url, keepalive_s=keepalive_s, timeout_s=timeout_s)
+    active_window_s = float(cfg.get("active_window_s", 1800))
+    if keepalive_s <= 0 or timeout_s <= 0 or active_window_s <= 0:
+        raise ValueError("[ai.wake] keepalive_s, timeout_s and active_window_s must be > 0")
+    return AIWaker(url, keepalive_s=keepalive_s, timeout_s=timeout_s, active_window_s=active_window_s)
 
 
 def build_planner(cfg: dict[str, Any] | None) -> LLMPlanner:

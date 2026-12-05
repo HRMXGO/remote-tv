@@ -84,7 +84,9 @@ class Hub:
             self.state.ai = self.waker.state
             self.waker.on_change = self._ai_changed
             kick = asyncio.Event()
+            self._ai_used_at: float | None = None
             self.coordinator.on_session_added.append(kick.set)
+            self.coordinator.on_used.append(lambda: self._ai_used(kick))
             self._ai_task = asyncio.get_running_loop().create_task(self._ai_keepalive(kick))
         # Initial connection + catalog in the background: the hub serves even when the TV is off.
         asyncio.get_running_loop().create_task(self._warm())
@@ -97,21 +99,36 @@ class Hub:
 
     AI_LOADING_POLL_S = 5.0    # while the model loads, check its status this often (phones see "ready" soon)
 
+    def _ai_in_use(self) -> bool:
+        """Some phone sent a command in the last active_window_s ([ai.wake], default 30 min)."""
+        return self._ai_used_at is not None and time.monotonic() - self._ai_used_at < self.waker.active_window_s
+
+    def _ai_used(self, kick: asyncio.Event) -> None:
+        """A phone sent a command. After a quiet spell this wakes the AI right away."""
+        if not self._ai_in_use() and self.coordinator.sessions:
+            kick.set()
+        self._ai_used_at = time.monotonic()
+
     async def _ai_keepalive(self, kick: asyncio.Event) -> None:
-        """Wake the AI when a phone opens the remote (`kick`, set by Coordinator.add_session), then
-        every keepalive_s while any phone stays connected. With nobody connected it sends nothing
-        and the AI computer unloads the model after its own idle time. wake()/status() never raise
-        and are bounded by their timeout; hub.stop() cancels this task."""
+        """Keep the AI loaded while the remote is in use. `kick` wakes it right away: a phone opened
+        the remote (Coordinator.add_session) or sent its first command after a quiet spell. Then,
+        while a phone stays connected, every keepalive_s: wake if a phone sent a command in the
+        last active_window_s, otherwise only check the status. A remote left open and unused
+        therefore lets the AI computer unload the model after its own idle time; `ai` in
+        state.update shows that. With nobody connected it sends nothing. wake()/status() never
+        raise and are bounded by their timeout; hub.stop() cancels this task."""
         waker = self.waker
         while True:
             await kick.wait()
             while kick.is_set() or self.coordinator.sessions:
+                in_use = kick.is_set() or self._ai_in_use()
                 kick.clear()
-                await waker.wake()
+                await (waker.wake() if in_use else waker.status())
                 due = time.monotonic() + waker.keepalive_s
                 while (left := due - time.monotonic()) > 0 and self.coordinator.sessions:
-                    loading = waker.state in ("off", "starting")
-                    try:   # another phone connecting wakes again right away
+                    # while it loads, poll so phones see "ready" soon; an unused remote doesn't poll "off"
+                    loading = waker.state == "starting" or (in_use and waker.state == "off")
+                    try:   # a phone connecting, or using the remote after a quiet spell, wakes right away
                         await asyncio.wait_for(kick.wait(), min(left, self.AI_LOADING_POLL_S) if loading else left)
                         break
                     except asyncio.TimeoutError:
@@ -196,8 +213,9 @@ class Hub:
                                  for p in (provs or []))
                 lines.append(f"AI planner: REAL  {type(pl).__name__} policy={getattr(pl, 'policy', '?')} providers: {desc}")
         if self.waker is not None:
-            lines.append(f"AI wake   : ON  manager {self.waker.url} - model loaded only while the remote is open "
-                         f"(keepalive every {self.waker.keepalive_s:g} s)")
+            lines.append(f"AI wake   : ON  manager {self.waker.url} - model kept loaded while the remote is in use "
+                         f"(keepalive every {self.waker.keepalive_s:g} s until {self.waker.active_window_s:g} s "
+                         f"after the last command)")
         return lines
 
     def info(self) -> dict[str, Any]:

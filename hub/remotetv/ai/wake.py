@@ -46,9 +46,10 @@ class AIWaker:
     unix s)."""
 
     def __init__(self, url: str, *, keepalive_s: float = 300.0, timeout_s: float = 3.0,
-                 on_change: Callable[[str], None] | None = None) -> None:
+                 active_window_s: float = 1800.0, on_change: Callable[[str], None] | None = None) -> None:
         self.url = url.rstrip("/")
         self.keepalive_s = keepalive_s
+        self.active_window_s = active_window_s   # the hub keeps it awake this long after the last command
         self.timeout_s = timeout_s
         self.on_change = on_change          # called with the new state when it changes
         self.state = "off"                  # until the manager first answers

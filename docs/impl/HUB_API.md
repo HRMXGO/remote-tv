@@ -126,7 +126,9 @@ The app's hub-clock estimate is `pong.hub_ms + rtt/2`; put it in `sent_hub_ms`.
 `"ready"`, `"starting"` (loading, about a minute), `"off"` (asleep; `off` too until the AI
 computer first answers), `"failed"` (couldn't start), `"unreachable"` (AI computer off or
 offline), or `"none"` (the hub doesn't manage it: no `[ai.wake]`; `caps.tier2` says whether there
-is an AI at all). Opening a session wakes it; a change is pushed as a `state.update`. Simple
+is an AI at all). Opening a session wakes it; the hub keeps it awake while a session sends commands
+(`[ai.wake] active_window_s`, 30 min; `ping` and `tv.prewarm` don't count), so a remote left open
+and unused turns `"off"` after the AI computer's own idle time. A change is pushed as a `state.update`. Simple
 phrases (Tier 1) never depend on it. Not in the quick credential's reduced state.
 
 ### Tier 0 keys
