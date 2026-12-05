@@ -59,7 +59,7 @@ class RestClient:
     async def app_status(self, app_id: str) -> dict[str, Any] | None:
         """None if the TV says the app is not installed (404)."""
         try:
-            data = await self._req("GET", f"applications/{app_id}")
+            data = await self._req("GET", f"applications/{app_id}", self.cfg.app_status_timeout_s)
         except TVHttpError as e:
             if e.status == 404:
                 return None

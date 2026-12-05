@@ -52,9 +52,9 @@ class TvRest(private val cfg: TvConfig, private val http: () -> HttpClient) {
 
     suspend fun deviceInfo(timeoutMs: Long? = null): JsonObject = req(HttpMethod.Get, "", timeoutMs) ?: JsonObject(emptyMap())
 
-    /** null if the TV says the app is not installed (404). */
+    /** null if the TV says the app is not installed (404). Uses [TvConfig.appStatusTimeoutMs]. */
     suspend fun appStatus(appId: String): JsonObject? = try {
-        req(HttpMethod.Get, "applications/$appId") ?: JsonObject(emptyMap())
+        req(HttpMethod.Get, "applications/$appId", cfg.appStatusTimeoutMs) ?: JsonObject(emptyMap())
     } catch (e: TvHttpError) {
         if (e.status == 404) null else throw e
     }

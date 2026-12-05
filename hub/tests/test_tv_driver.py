@@ -123,6 +123,78 @@ async def test_app_list_falls_back_to_catalog_probe():
         assert len({a.name for a in apps}) == len(apps)
 
 
+async def test_catalog_probe_is_serial_and_skips_alternate_ids(monkeypatch):
+    """Real TU7000: app status is ~1.5 s and serialized; probing in parallel only times out."""
+    async with sim_and_driver(sim_kw={"installed_app_list": False}) as (sim, drv):
+        real = drv.rest.app_status
+        calls: list[str] = []
+        active = peak = 0
+
+        async def slow(app_id):
+            nonlocal active, peak
+            calls.append(app_id)
+            active += 1
+            peak = max(peak, active)
+            try:
+                await asyncio.sleep(0.01)
+                return await real(app_id)
+            finally:
+                active -= 1
+
+        monkeypatch.setattr(drv.rest, "app_status", slow)
+        apps = await drv.list_apps()
+        assert peak == 1                                   # one request at a time
+        assert "11101200001" not in calls                  # Netflix found on its first id
+        assert {a.name for a in apps} >= {"YouTube", "Netflix"}
+        assert len(calls) == len(set(calls))
+
+
+async def test_catalog_probe_retries_then_gives_up_without_caching(monkeypatch):
+    from remotetv.tv.http import TVUnreachable
+    async with sim_and_driver(sim_kw={"installed_app_list": False}) as (sim, drv):
+        real = drv.rest.app_status
+        calls: list[str] = []
+        dropped_once: set[str] = set()
+
+        async def flaky(app_id):
+            calls.append(app_id)
+            if app_id == YT and app_id not in dropped_once:   # one dropped reply: retried
+                dropped_once.add(app_id)
+                raise TVUnreachable("TimeoutError: ")
+            if len(set(calls)) > 3:                          # then the TV goes away
+                raise TVUnreachable("TimeoutError: ")
+            return await real(app_id)
+
+        monkeypatch.setattr(drv.rest, "app_status", flaky)
+        monkeypatch.setattr(asyncio, "sleep", _no_sleep(asyncio.sleep))
+        apps = await drv.list_apps()
+        assert calls[:2] == [YT, YT] and YT in {a.app_id for a in apps}
+        assert drv._apps_cache is None                     # partial list is not cached
+        n = len(calls)
+        assert n <= 3 + 1 + drv.PROBE_GIVE_UP_AFTER * drv.PROBE_ATTEMPTS
+        monkeypatch.setattr(drv.rest, "app_status", real)
+        again = await drv.list_apps()                      # TV back: a full probe runs
+        assert len(again) > len(apps) and drv._apps_cache is not None
+
+
+async def test_slow_app_status_leaves_only_the_app_unknown(monkeypatch):
+    async with sim_and_driver() as (sim, drv):
+        assert (await drv.launch_app(YT)).status == Status.VERIFIED
+        monkeypatch.setattr(drv, "STATE_APP_CHECK_S", 0.05)
+
+        async def stuck(app_id):
+            await asyncio.sleep(1)
+        monkeypatch.setattr(drv, "app_status", stuck)
+        st = await asyncio.wait_for(drv.get_state(), timeout=0.5)
+        assert st.power == "on" and st.app is None
+
+
+def _no_sleep(orig):
+    async def fast(t, *a, **k):
+        return await orig(0, *a, **k)
+    return fast
+
+
 async def test_launch_falls_back_to_websocket_when_rest_errors(monkeypatch):
     async with sim_and_driver() as (sim, drv):
         from remotetv.tv.http import TVHttpError

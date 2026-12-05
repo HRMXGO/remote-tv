@@ -75,7 +75,7 @@ class RemoteBrain(
 
     private val coreCfg get() = coreConfig(config)
     private val stateStore = StateStore("tv_01", config.audioOutput)
-    private val catalog = Catalog(coreCfg)
+    private val catalog = Catalog(coreCfg, scope)
     private val router = ChannelRouter(coreCfg, this.driver, stateStore, catalog, this.executor, emptyMap())
     private val kbd = KeyboardManager(router)
     private val planner = LocalPlanner(models, deadlineMs = config.planDeadlineMs,
@@ -157,7 +157,7 @@ class RemoteBrain(
     }
 
     private suspend fun refreshState() {
-        val st = try { withTimeout(3000) { driver.getState() } } catch (e: kotlinx.coroutines.CancellationException) {
+        val st = try { withTimeout(4000) { driver.getState() } } catch (e: kotlinx.coroutines.CancellationException) {
             if (e is kotlinx.coroutines.TimeoutCancellationException) TVState() else throw e
         } catch (e: Exception) { TVState() }
         stateStore.applyTvState(st)

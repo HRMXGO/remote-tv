@@ -161,18 +161,24 @@ class HubServer:
 
     async def pair(self, request: web.Request) -> web.Response:
         peer = request.remote or "?"
+
+        def refuse(code: str, msg: str, retryable: bool = False) -> web.Response:
+            # shown on the console: the operator is usually watching it while pairing
+            print(f"Pairing refused from {peer}: {msg}", flush=True)
+            return err(code, msg, retryable)
+
         if not self.pair_limit.allow(peer) or not self.pair_limit_global.allow("*"):
-            return err("E_RATE", "too many pairing attempts; wait 10 minutes", True)
+            return refuse("E_RATE", "too many pairing attempts; wait 10 minutes", True)
         try:
             body = await request.json()
         except Exception:
-            return err("E_BAD_REQUEST", "JSON body required")
+            return refuse("E_BAD_REQUEST", "JSON body required")
         if not isinstance(body, dict):
-            return err("E_BAD_REQUEST", "JSON object required")
+            return refuse("E_BAD_REQUEST", "JSON object required")
         if not self.pairing.is_open:
-            return err("E_AUTH", "pairing is not open: type 'pair' on the hub console or restart it with --pair")
+            return refuse("E_AUTH", "pairing is not open: type 'pair' on the hub console or restart it with --pair")
         if not self.pairing.consume(body.get("secret"), body.get("code")):
-            return err("E_AUTH", "bad or expired pairing secret")
+            return refuse("E_AUTH", "bad or expired pairing secret")
         name = str(body.get("device_name") or "phone")[:64]
         dev, full, quick = self.devices.add(name, "owner")
         print(f"Paired {name!r} as {dev.device_id} (owner). Pairing closed.", flush=True)

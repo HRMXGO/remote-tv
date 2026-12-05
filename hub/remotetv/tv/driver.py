@@ -17,7 +17,7 @@ from typing import Any
 import aiohttp
 
 from ..interfaces import AppInfo, Status, StepResult, ToolCall, TVState
-from .catalog import CATALOG, all_candidate_ids
+from .catalog import CATALOG
 from .config import SamsungConfig
 from .http import RestClient, TVHttpError, TVUnreachable, UpnpClient
 from .remote import ConnState, Listener, NotConnected, PairingError, RemoteChannel
@@ -298,33 +298,54 @@ class SamsungTVDriver:
             for it in items:
                 if isinstance(it, dict) and it.get("appId"):
                     apps.append(AppInfo(str(it["appId"]), str(it.get("name") or it["appId"])))
+        complete = True
         if not apps:
-            apps = await self._probe_catalog()
-        if apps:
+            apps, complete = await self._probe_catalog()
+        if apps and complete:
             self._apps_cache = apps
         return list(apps)
 
-    async def _probe_catalog(self) -> list[AppInfo]:
-        sem = asyncio.Semaphore(8)
-        names = {name: name for name, _, _ in CATALOG}
+    STATE_APP_CHECK_S = 2.0      # get_state's app check; the state poll allows 4 s in all
+    PROBE_ATTEMPTS = 2           # per candidate id, on a dropped or timed-out request
+    PROBE_GIVE_UP_AFTER = 3      # consecutive unanswered ids: the TV went away, stop probing
 
-        async def one(app_id: str, name: str) -> AppInfo | None:
-            async with sem:
-                try:
-                    st = await self.rest.app_status(app_id)
-                except (TVUnreachable, TVHttpError):
-                    return None
-            return AppInfo(app_id, str((st or {}).get("name") or names[name])) if st is not None \
-                else None
+    async def _probe_catalog(self) -> tuple[list[AppInfo], bool]:
+        """Probe the known catalog by REST app status, one request at a time.
 
-        found = await asyncio.gather(*(one(i, n) for i, n in all_candidate_ids()))
-        seen: set[str] = set()
-        out = []
-        for a, (_, cat_name) in zip(found, all_candidate_ids()):
-            if a and cat_name not in seen:   # first installed candidate id per name wins
-                seen.add(cat_name)
-                out.append(a)
-        return out
+        Real sets answer GET applications/<id> slowly and serially (2020 TU7000: ~1.5 s each;
+        three in parallel took 1.5 / 4.6 / 4.6 s), so parallel probing only adds timeouts.
+        The first installed candidate id per app wins and its other ids are skipped.
+        Returns (apps, complete); an incomplete list (the TV stopped answering) is not cached.
+        """
+        out: list[AppInfo] = []
+        misses = 0
+        for name, ids, _ in CATALOG:
+            for app_id in ids:
+                answered, st = False, None
+                for attempt in range(self.PROBE_ATTEMPTS):
+                    try:
+                        st = await self.rest.app_status(app_id)
+                        answered = True
+                        break
+                    except TVHttpError:
+                        answered = True          # the TV answered (an error is not "installed")
+                        break
+                    except TVUnreachable:
+                        if attempt + 1 < self.PROBE_ATTEMPTS:
+                            await asyncio.sleep(0.5)
+                if not answered:
+                    misses += 1
+                    if misses >= self.PROBE_GIVE_UP_AFTER:
+                        log.info("app probe stopped: TV stopped answering (%d apps found)", len(out))
+                        return out, False
+                    continue
+                misses = 0
+                if st is not None:
+                    # the catalog name, not the TV's ("Spotify - Music and Podcasts"): it is
+                    # what people say, and the entity resolver matches it
+                    out.append(AppInfo(app_id, name))
+                    break                        # first installed candidate id per name wins
+        return out, True
 
     # ------------------------------------------------------------------ text
     async def send_text(self, text: str, *, submit: bool = False) -> StepResult:
@@ -534,7 +555,13 @@ class SamsungTVDriver:
             if muted is not None:
                 st.muted, st.evidence["muted"] = muted, "strong"
         if st.power == "on" and self._last_launched:
-            s = await self.app_status(self._last_launched)
+            # App status is slow on some sets (~1.5 s, longer when queued behind a catalog probe):
+            # bound it so a slow answer leaves only the app unknown, not the whole state poll.
+            try:
+                s = await asyncio.wait_for(self.app_status(self._last_launched),
+                                           timeout=self.STATE_APP_CHECK_S)
+            except asyncio.TimeoutError:
+                s = None
             if s and s.get("visible") is True:
                 st.app, st.evidence["app"] = self._last_launched, "strong"
         return st

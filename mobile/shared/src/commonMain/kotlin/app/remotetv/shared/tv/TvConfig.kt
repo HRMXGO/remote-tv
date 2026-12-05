@@ -31,6 +31,9 @@ data class TvConfig(
     val launchVerifyMs: Long = 3000,
     val launchActionType: String = "DEEP_LINK",
     val installedAppsTimeoutMs: Long = 2000,
+    // GET applications/<id> is slow and serialized on some sets (2020 TU7000: ~1.5 s each,
+    // queued requests wait for each other), so it gets its own, longer timeout.
+    val appStatusTimeoutMs: Long = 5000,
     // text entry (6.9)
     val textReceivedBroadcast: Boolean = true,
     val textSubmit: String = "input_end",    // input_end | enter
