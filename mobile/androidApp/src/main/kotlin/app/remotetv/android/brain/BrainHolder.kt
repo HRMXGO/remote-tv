@@ -69,12 +69,15 @@ class BrainHolder(context: Context) {
     private fun logOutcomes() {
         if (logging) return
         logging = true
+        brain.tvEventLog = { Log.i(OUTCOME_TAG, "tv event $it") }
         scope.launch {
             brain.outcomes.collect { o ->
                 // Typed text can be a password: never log it.
                 val input = if (o.source == "text") "<${o.input.length} chars>" else o.input
                 Log.i(OUTCOME_TAG, "${o.source} '$input' -> ${o.status.wire} in ${o.elapsedMs} ms" +
-                    " via ${o.channel ?: "-"}${o.tier?.let { " ($it)" } ?: ""}: ${o.detail}")
+                    " via ${o.channel ?: "-"}${o.tier?.let { " ($it)" } ?: ""}: ${o.detail}" +
+                    // Text: did the TV report its own keyboard open? network_text reaches only that keyboard.
+                    (if (o.source == "text") " [method=${o.data["method"]} ime_open=${o.data["ime_open"]}]" else ""))
                 o.steps.forEach { s -> Log.i(OUTCOME_TAG, "  step ${s.n} ${s.tool} -> ${s.status.wire} via ${s.channel ?: "-"}: ${s.detail}") }
             }
         }

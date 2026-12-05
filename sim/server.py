@@ -69,6 +69,7 @@ class SimOptions:
     installed_app_list: bool = True   # answer ed.installedApp.get (newer sets may not)
     ignore_keys: tuple[str, ...] = ()  # acked but ignored (fault injection)
     key_latency: float = 0.0       # delay before a key takes effect
+    silent_connects: int = 0       # next N remote sockets open but get no answer (TV still booting)
     model: str = "QN65Q80BAFXZA"
     name: str = "[TV] Samsung Q80B (sim)"
 
@@ -364,6 +365,8 @@ class SamsungSim:
                 setattr(self.opts, k, float(body[k]))
         if "installed_app_list" in body:
             self.opts.installed_app_list = bool(body["installed_app_list"])
+        if "silent_connects" in body:
+            self.opts.silent_connects = int(body["silent_connects"])
         if "upnp" in body:
             self.opts.upnp = bool(body["upnp"])
             if not self.opts.upnp:
@@ -523,6 +526,13 @@ class SamsungSim:
         ws = web.WebSocketResponse(autoping=True)
         await ws.prepare(request)
         self._record("ws", "client_open", client=name, has_token=bool(token), legacy=legacy)
+        if self.opts.silent_connects > 0 and not legacy:
+            # A 2020 TU7000 after a cold boot: the socket opens, then nothing, even for a known token.
+            self.opts.silent_connects -= 1
+            self._record("ws", "silent", client=name)
+            async for _ in ws:
+                pass
+            return ws
 
         authorized = legacy or (token is not None and self.state.tokens.get(token) == name)
         if not authorized:

@@ -350,6 +350,41 @@ class SamsungTvSimTest {
         assertEquals(Status.SENT_UNVERIFIED, tv.sendKey("KEY_HOME").status)
     }
 
+    /** The first pairing is accepted well inside the short prompt timeout used below. */
+    private val FAST_ALLOW = listOf("--allow-delay", "0.05")
+
+    private fun SimProcess.silentConnects() = log().count { it["kind"].str == "silent" }
+
+    // Real TV (2020 TU7000, 2026-12-05): after a cold boot the remote socket opens but the TV says
+    // nothing for ~30 s. That looked like an Allow prompt timing out, and the reconnect loop stopped
+    // at "denied" for good. With a stored token it keeps trying (hub: test_tv_pairing.py).
+    private val booting: (TvConfig) -> TvConfig = {
+        it.copy(reconnectBackoffMs = listOf(100, 200), sleepPollMs = 300, allowTimeoutMs = 300, promptDetectMs = 100)
+    }
+
+    @Test fun reconnectKeepsTryingWhileTheTvBoots() = withSim(FAST_ALLOW, cfg = booting) { sim, tv, _ ->
+        sim.post("/_sim/faults", """{"silent_connects":2}""")
+        tv.dropForTest()
+        var waited = 0
+        delay(200)
+        while (tv.connectionState != ConnState.CONNECTED && waited < 6000) { delay(50); waited += 50 }
+        assertEquals(ConnState.CONNECTED, tv.connectionState)
+        assertEquals(2, sim.silentConnects())
+        assertEquals(Status.SENT_UNVERIFIED, tv.sendKey("KEY_HOME").status)
+    }
+
+    @Test fun reconnectGivesUpAfterRepeatedSilence() = withSim(FAST_ALLOW, cfg = booting) { sim, tv, _ ->
+        sim.post("/_sim/faults", """{"silent_connects":100}""")   // a real Allow prompt nobody answers looks the same
+        tv.dropForTest()
+        var waited = 0
+        while (!(sim.silentConnects() >= SILENT_CONNECT_LIMIT && tv.connectionState == ConnState.DENIED) && waited < 10_000) {
+            delay(50); waited += 50
+        }
+        delay(1000)
+        assertEquals(ConnState.DENIED, tv.connectionState)
+        assertEquals(SILENT_CONNECT_LIMIT, sim.silentConnects())
+    }
+
     @Test fun legacyPlainWsNoToken() = withSim(tls = false) { sim, tv, store ->
         assertEquals(ConnState.CONNECTED, tv.connectionState)
         assertTrue(tv.paired)
