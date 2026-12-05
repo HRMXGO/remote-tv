@@ -559,5 +559,5 @@ class SamsungTv(
 }
 
 /** Typed text with the TV's own keyboard closed: said instead of a silent "sent" (same text as the hub). */
-internal const val KEYBOARD_CLOSED = "The TV keyboard isn't open. Open a search box on the TV first. Apps with their own " +
-    "keyboard, like YouTube and Netflix, can't take phone typing."
+internal const val KEYBOARD_CLOSED = "The TV keyboard isn't open. Open a search box on the TV first; if one is already " +
+    "open, close it and open it again. Apps with their own keyboard, like YouTube and Netflix, can't take phone typing."

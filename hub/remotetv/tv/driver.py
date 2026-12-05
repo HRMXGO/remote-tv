@@ -30,8 +30,11 @@ VALID_PRESS = ("Click", "Press", "Release")
 WAKE_WINDOW_S = 120.0  # an unreachable->answering transition this soon after WoL is "strong"
 
 
-KEYBOARD_CLOSED = ("The TV keyboard isn't open. Open a search box on the TV first. Apps with their own "
-                   "keyboard, like YouTube and Netflix, can't take phone typing.")
+# The TV announces its keyboard only when it opens (ms.remote.imeStart), not to a later connection:
+# a box opened before the phone connected must be closed and opened again.
+KEYBOARD_CLOSED = ("The TV keyboard isn't open. Open a search box on the TV first; if one is already open, "
+                   "close it and open it again. Apps with their own keyboard, like YouTube and Netflix, "
+                   "can't take phone typing.")
 
 
 def _r(name: str, args: dict[str, Any], status: Status, channel: str | None, detail: str = "",
