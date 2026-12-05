@@ -102,3 +102,9 @@ Message running agents with `orca orchestration send --to <terminal handle> --bo
       `docs/impl/INTEGRATION_BRIEF.md`: end-to-end wiring, E2E test, dev_up script, RUNBOOK.md.
       When `docs/impl/REPORT_integration.md` exists: run full tests, run dev_up smoke, commit,
       tell the owner the morning steps (RUNBOOK section A first).
+- [x] Published: public repo https://github.com/HRMXGO/remote-tv (owner chose HRMXGO). PR #1 merged
+      2026-12-05. History rebuilt before first push (no personal paths; author = HRMXGO noreply).
+      gh: active account stays ShinobiTx; HRMXGO commands use `GH_TOKEN=$(gh auth token -u HRMXGO)`.
+- [x] AI switched to Inkling-2-Mini (owner: no Anthropic keys). vLLM via `scripts/serve_inkling.sh`
+      on the GPU server and DGX Spark over Tailscale; private `hub/config.toml` (gitignored) has their
+      Tailscale IPs. Coordinator has no SSH to those hosts (host key verification failed).
