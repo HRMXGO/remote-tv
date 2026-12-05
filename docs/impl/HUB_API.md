@@ -114,12 +114,20 @@ The app's hub-clock estimate is `pong.hub_ms + rtt/2`; put it in `sent_hub_ms`.
   "mute":   {"value":false,"source":"upnp","age_ms":420},
   "volume_mode":"absolute",
   "channels":{"samsung_ws":"ok","samsung_rest":"ok","upnp":"ok","executor":"absent"},
-  "running":null}}
+  "running":null,
+  "ai":"ready"}}
 ```
 
 `value` is `null` when unknown (show "unknown", never guess). `volume_mode` is `"absolute"`
 (show slider + number) or `"relative"` (show − / mute / + only). `running` is
 `{"request_id":"…","device_name":"…","step":2}` while a sequence runs.
+
+`ai` is the free-form-sentence AI when the hub starts it on demand (`[ai.wake]`, RUNBOOK C):
+`"ready"`, `"starting"` (loading, about a minute), `"off"` (asleep; `off` too until the AI
+computer first answers), `"failed"` (couldn't start), `"unreachable"` (AI computer off or
+offline), or `"none"` (the hub doesn't manage it: no `[ai.wake]`; `caps.tier2` says whether there
+is an AI at all). Opening a session wakes it; a change is pushed as a `state.update`. Simple
+phrases (Tier 1) never depend on it. Not in the quick credential's reduced state.
 
 ### Tier 0 keys
 
@@ -176,6 +184,10 @@ stop, rewind, fast_forward), `set_channel{number|direction}`, `get_state{}`.
 - Cancel: `{"t":"nl.cancel","id":"…","body":{"utt":"u7"}}` → `nl.result` `cancelled`.
 - Tier 2 (LLM) is used when Tier 1 declines; `nl.route.tier` is `2`. If no LLM is
   configured/reachable: `nl.result` `failed`, `text:"I couldn't turn that into a safe action"`.
+  With `[ai.wake]`, a sentence that found no model awake asks the AI computer to start it and
+  `text` says what is happening ("The AI is waking up (about a minute). …", "The AI just
+  became ready. Please try again.", "The AI couldn't start. …", "The AI computer is off or
+  offline. …").
 
 ### Prompts
 

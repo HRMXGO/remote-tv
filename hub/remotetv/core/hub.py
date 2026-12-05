@@ -5,6 +5,7 @@ import asyncio
 import json
 import logging
 import secrets
+import time
 from typing import Any
 
 from .version import __version__
@@ -42,6 +43,8 @@ class Hub:
         self._driver, self._planner, self._executor, self._exec_caps = driver, planner, executor, exec_caps
         self.identity = load_or_create_identity(cfg)
         self.components: dict[str, str] = {}
+        self.waker: Any = None                       # ai.wake.AIWaker when [ai.wake] is configured
+        self._ai_task: asyncio.Task[None] | None = None
 
     async def start(self) -> None:
         cfg = self.cfg
@@ -75,10 +78,45 @@ class Hub:
         self.poller = StatePoller(self.state, self.driver, cfg.state_poll_s, active=lambda: bool(self.coordinator.sessions))
         self.coordinator = Coordinator(self.router, self.kbd, self.state, self.catalog, self.planner, self.poller,
                                        hub_info=self.info())
+        # [ai.wake]: the AI computer loads the model only while a phone has the remote open.
+        self.waker = getattr(self.planner, "waker", None)
+        if self.waker is not None:
+            self.state.ai = self.waker.state
+            self.waker.on_change = self._ai_changed
+            kick = asyncio.Event()
+            self.coordinator.on_session_added.append(kick.set)
+            self._ai_task = asyncio.get_running_loop().create_task(self._ai_keepalive(kick))
         # Initial connection + catalog in the background: the hub serves even when the TV is off.
         asyncio.get_running_loop().create_task(self._warm())
         self.poller.start()
         log.info("hub %s components: %s", self.identity["hub_id"], self.components)
+
+    def _ai_changed(self, state: str) -> None:
+        self.state.ai = state
+        self.state.changed()          # phones see it in state.update `ai`
+
+    AI_LOADING_POLL_S = 5.0    # while the model loads, check its status this often (phones see "ready" soon)
+
+    async def _ai_keepalive(self, kick: asyncio.Event) -> None:
+        """Wake the AI when a phone opens the remote (`kick`, set by Coordinator.add_session), then
+        every keepalive_s while any phone stays connected. With nobody connected it sends nothing
+        and the AI computer unloads the model after its own idle time. wake()/status() never raise
+        and are bounded by their timeout; hub.stop() cancels this task."""
+        waker = self.waker
+        while True:
+            await kick.wait()
+            while kick.is_set() or self.coordinator.sessions:
+                kick.clear()
+                await waker.wake()
+                due = time.monotonic() + waker.keepalive_s
+                while (left := due - time.monotonic()) > 0 and self.coordinator.sessions:
+                    loading = waker.state in ("off", "starting")
+                    try:   # another phone connecting wakes again right away
+                        await asyncio.wait_for(kick.wait(), min(left, self.AI_LOADING_POLL_S) if loading else left)
+                        break
+                    except asyncio.TimeoutError:
+                        if loading and time.monotonic() < due:
+                            await waker.status()
 
     TV_RETRY_S = 10.0
 
@@ -157,6 +195,9 @@ class Hub:
                                  f"{' ' + str(getattr(p, 'model', '')) if getattr(p, 'model', '') else ''})"
                                  for p in (provs or []))
                 lines.append(f"AI planner: REAL  {type(pl).__name__} policy={getattr(pl, 'policy', '?')} providers: {desc}")
+        if self.waker is not None:
+            lines.append(f"AI wake   : ON  manager {self.waker.url} - model loaded only while the remote is open "
+                         f"(keepalive every {self.waker.keepalive_s:g} s)")
         return lines
 
     def info(self) -> dict[str, Any]:
@@ -177,6 +218,10 @@ class Hub:
         }
 
     async def stop(self) -> None:
+        task, self._ai_task = self._ai_task, None
+        if task is not None:
+            task.cancel()
+            await asyncio.wait({task}, timeout=1.0)   # an in-flight wake is just abandoned
         await self.poller.stop()
         for obj in (self.driver, self.executor, self.planner):
             close = getattr(obj, "close", None) or getattr(obj, "aclose", None)

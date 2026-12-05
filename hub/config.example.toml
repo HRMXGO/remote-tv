@@ -79,6 +79,15 @@ extra_body = { chat_template_kwargs = { reasoning_effort = "none" } }
 local = true
 timeout_s = 4
 
+# Optional: AI on demand. The DGX Spark's "AI manager" loads the model only while someone has the
+# remote open (the hub wakes it when a phone connects, then every keepalive_s while one stays
+# connected) and unloads it after its own idle time. Leave out to treat the model as always on.
+# See docs/impl/RUNBOOK.md section C.
+# [ai.wake]
+# url = "http://100.x.y.z:8090"     # the AI manager on the Spark (Tailscale address)
+# keepalive_s = 300
+# timeout_s = 3
+
 # Optional: this Mac through Ollama (`ollama serve`, then `ollama pull inkling-2-mini`).
 # [[ai.providers]]
 # name = "mac-ollama"

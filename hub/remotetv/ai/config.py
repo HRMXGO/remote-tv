@@ -18,6 +18,11 @@ Example (also in hub/remotetv/ai/config_snippet.toml):
     base_url = "http://127.0.0.1:11434/v1"
     model = "qwen3:8b"
     tool_choice = "auto"
+
+    [ai.wake]                       # optional: the AI computer loads the model only while the remote is open
+    url = "http://100.x.y.z:8090"   # its AI manager (remotetv/ai/wake.py)
+    keepalive_s = 300
+    timeout_s = 3
 """
 from __future__ import annotations
 
@@ -30,6 +35,7 @@ from .providers.base import Provider
 from .providers.mock import ScriptedProvider, request_text
 from .providers.openai_compat import OpenAICompatProvider
 from .validate import PathInfo
+from .wake import AIWaker
 
 _COMMON = {"name"}
 _ANTHROPIC_KEYS = {"model", "base_url", "api_key_env", "auth_token_env", "max_tokens", "effort",
@@ -100,6 +106,27 @@ def shorthand_providers(cfg: dict[str, Any]) -> list[dict[str, Any]]:
     return [entry]
 
 
+_WAKE_KEYS = {"url", "keepalive_s", "timeout_s"}
+
+
+def build_waker(cfg: dict[str, Any] | None) -> AIWaker | None:
+    """`[ai.wake]` -> AIWaker; absent -> None (the model is assumed to be always on)."""
+    if cfg is None:
+        return None
+    if not isinstance(cfg, dict):
+        raise ValueError("[ai.wake] must be a table")
+    unknown = set(cfg) - _WAKE_KEYS
+    if unknown:
+        raise ValueError(f"[ai.wake]: unknown keys {sorted(unknown)}")
+    url = cfg.get("url")
+    if not isinstance(url, str) or not url.startswith(("http://", "https://")):
+        raise ValueError("[ai.wake] url must be the AI manager's address, e.g. \"http://100.x.y.z:8090\"")
+    keepalive_s, timeout_s = float(cfg.get("keepalive_s", 300)), float(cfg.get("timeout_s", 3))
+    if keepalive_s <= 0 or timeout_s <= 0:
+        raise ValueError("[ai.wake] keepalive_s and timeout_s must be > 0")
+    return AIWaker(url, keepalive_s=keepalive_s, timeout_s=timeout_s)
+
+
 def build_planner(cfg: dict[str, Any] | None) -> LLMPlanner:
     cfg = dict(cfg or {})
     providers = [build_provider(e) for e in (cfg.get("providers") or shorthand_providers(cfg))]
@@ -113,4 +140,5 @@ def build_planner(cfg: dict[str, Any] | None) -> LLMPlanner:
         inputs=tuple(cfg["inputs"]) if cfg.get("inputs") else None,
         paths=paths, macros=macros,
         app_aliases=cfg.get("app_aliases"),
+        waker=build_waker(cfg.get("wake")),
     )
