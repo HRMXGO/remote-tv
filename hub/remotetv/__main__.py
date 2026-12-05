@@ -6,6 +6,7 @@ import asyncio
 import logging
 import signal
 import sys
+from typing import Awaitable
 
 from aiohttp import web
 
@@ -13,6 +14,20 @@ from .api.server import HubServer
 from .api.tls import ensure_cert, primary_ip, ssl_context
 from .core.config import Config, load_config
 from .core.hub import Hub
+
+HTTP_GRACE_S = 2.0     # at shutdown, in-flight HTTP requests get this long to finish, then are cancelled
+STOP_STEP_S = 5.0      # each shutdown step (web server, hub); a stuck one is abandoned, not waited on
+
+
+async def bounded(what: str, step: Awaitable[None], timeout: float = STOP_STEP_S) -> None:
+    """Run one shutdown step for at most `timeout` s, even if it ignores cancellation."""
+    task = asyncio.ensure_future(step)
+    done, _ = await asyncio.wait({task}, timeout=timeout)
+    if not done:
+        task.cancel()
+        print(f"  {what} did not finish in {timeout:g} s; stopping anyway", flush=True)
+    elif not task.cancelled() and task.exception() is not None:
+        logging.getLogger("remotetv").warning("%s failed while stopping: %r", what, task.exception())
 
 
 def parse(argv: list[str] | None = None) -> argparse.Namespace:
@@ -52,7 +67,7 @@ async def amain(args: argparse.Namespace) -> None:
         ssl_ctx = ssl_context(cert_path, key_path)
     server = HubServer(hub, cert_path=cert_path)
     app = server.build_app()
-    runner = web.AppRunner(app, access_log=None)
+    runner = web.AppRunner(app, access_log=None, shutdown_timeout=HTTP_GRACE_S)
     await runner.setup()
     site = web.TCPSite(runner, cfg.bind, cfg.port, ssl_context=ssl_ctx)
     await site.start()
@@ -93,8 +108,8 @@ async def amain(args: argparse.Namespace) -> None:
             pass
     await stop.wait()
     print("stopping…", flush=True)
-    await runner.cleanup()
-    await hub.stop()
+    await bounded("web server", runner.cleanup())     # closes open sessions (HubServer.close_sessions)
+    await bounded("hub", hub.stop())
 
 
 def main(argv: list[str] | None = None) -> None:
