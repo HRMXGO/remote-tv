@@ -51,20 +51,46 @@ class BrainAiWakeTest {
         assertEquals(1, srv.count("POST /wake"))             // no keepalive without setForeground
     }
 
-    @Test fun foregroundKeepsItAliveAndBackgroundStops() = runBlocking<Unit> {
+    /** Owner's policy ("only while used"), as in the hub: keepalives only while the remote is used. */
+    @Test fun keepaliveOnlyWhileTheRemoteIsUsed() = runBlocking<Unit> {
         val srv = server()
-        val b = brain(powerCfg(srv, keepaliveMs = 300))
-        b.setForeground(true)
-        until { b.state.value.ai == "ready" }                // status polled while it loads
-        assertTrue(srv.count("GET /status") >= 1)
-        until(3000) { srv.count("POST /wake") >= 3 }          // then a wake every keepalive
+        val b = brain(powerCfg(srv, keepaliveMs = 100).copy(aiActiveWindowMs = 500))
+        b.setForeground(true)                                 // on screen: wake once
+        until { b.state.value.ai == "ready" }                 // status polled while it loads
+        delay(450)
+        assertEquals(1, srv.count("POST /wake"))              // on screen but unused: status only
+        assertTrue(srv.count("GET /status") >= 5, "${srv.calls}")
+        b.key("volume_up")                                    // used: wake now...
+        until(300) { srv.count("POST /wake") == 2 }
+        delay(300)
+        b.key("volume_down")                                  // ...and every keepalive while used
+        delay(900)
+        val n = srv.count("POST /wake")
+        assertTrue(n in 2 + 6..2 + 10, "$n wakes")
+        delay(400)
+        assertEquals(n, srv.count("POST /wake"), "unused again: status only")
         b.setForeground(false)
         delay(100)
-        val n = srv.calls.size
-        delay(800)
-        assertEquals(n, srv.calls.size, "nothing is sent in the background")
+        val calls = srv.calls.size
+        delay(500)
+        assertEquals(calls, srv.calls.size, "nothing is sent in the background")
         b.setForeground(true)
-        until { srv.calls.size > n }                          // back on screen: wakes right away
+        until { srv.count("POST /wake") == n + 1 }            // back on screen: wakes right away
+    }
+
+    @Test fun anUnusedRemoteShowsTheAiAsleepAndASentenceWakesIt() = runBlocking<Unit> {
+        val srv = server()
+        val b = brain(powerCfg(srv, keepaliveMs = 100).copy(aiActiveWindowMs = 300))
+        b.setForeground(true)
+        until { b.state.value.ai == "ready" }
+        srv.state = "off"                                     // the machine unloaded it (idle)
+        until { b.state.value.ai == "off" }
+        val st = srv.count("GET /status")
+        delay(350)
+        assertTrue(srv.count("GET /status") <= st + 4)        // "off" isn't polled every aiLoadingPollMs
+        assertEquals(1, srv.count("POST /wake"))
+        b.request("volume 20")                                // Tier 1 works, and counts as use
+        until { srv.count("POST /wake") == 2 && b.state.value.ai != "off" }
     }
 
     @Test fun tier2WithTheModelAsleepWakesAndExplains() = runBlocking<Unit> {

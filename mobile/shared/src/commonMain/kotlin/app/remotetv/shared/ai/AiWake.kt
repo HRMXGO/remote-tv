@@ -78,6 +78,8 @@ class AiWaker(
     url: String,
     val keepaliveMs: Long = 300_000,
     val timeoutMs: Long = 3_000,
+    /** The brain keeps it awake this long after the last command (hub: `[ai.wake] active_window_s`). */
+    val activeWindowMs: Long = 1_800_000,
     private val http: AiHttp = KtorAiHttp(),
 ) {
     val url: String = url.trimEnd('/')

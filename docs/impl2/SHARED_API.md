@@ -115,8 +115,9 @@ data class BrainConfig(
     val powerModelId: String = "inkling-2-mini",
     val powerModelTimeoutMs: Long = 7_000, // per request, within planDeadlineMs
     val aiWakeUrl: String? = null,         // the machine's AI manager, e.g. "http://100.x.y.z:8090"
-    val aiKeepaliveMs: Long = 300_000,     // wake this often while in the foreground
+    val aiKeepaliveMs: Long = 300_000,     // wake this often while the remote is in use
     val aiWakeTimeoutMs: Long = 3_000,
+    val aiActiveWindowMs: Long = 1_800_000,// "in use" = a command in the last 30 min
 )
 
 interface KeyValueStore {                  // implement with EncryptedSharedPreferences / Keychain
@@ -252,10 +253,15 @@ It sends the same request as the hub's `dgx-spark` provider: native tools, think
 With `aiWakeUrl` set too, the brain behaves like the hub with `[ai.wake]` (deploy/spark/README.md):
 
 - `start()` wakes the AI manager once ("the remote opened").
-- `setForeground(true)` wakes it now, then every `aiKeepaliveMs` (5 min). While the model loads,
-  it checks `/status` every 5 s, so `TvSnapshot.ai` turns `"ready"` soon. `setForeground(false)`
-  sends nothing, and the machine unloads the model after its own idle time (30 min).
-  Android: call it from the activity's `onStart`/`onStop`. iOS: call it from `scenePhase` changes.
+- `setForeground(true)` wakes it now. After that it wakes every `aiKeepaliveMs` (5 min), but only
+  while the remote is in use, meaning a command (`key`, `keyDown`, `pointer`, `tool`, `text`,
+  `request`, `answer`) in the last `aiActiveWindowMs` (30 min). This is the owner's "only while
+  used" policy, the same as the hub's. A remote left on screen and unused only checks `/status`,
+  so the machine can unload the model after its own idle time (30 min) and `TvSnapshot.ai` shows
+  `"off"`. The first command after a quiet spell wakes it right away. While the model loads, the
+  brain checks `/status` every 5 s, so `ai` turns `"ready"` soon. `setForeground(false)` sends
+  nothing. Android: call it from the activity's `onStart`/`onStop`. iOS: call it from
+  `scenePhase` changes.
 - If a request needed the AI and no model answered, the brain asks the manager to start it, and
   the outcome's `detail` says what is happening, with the hub's exact text (`ai.AiWake.MESSAGES`):
   "The AI is waking up (about a minute). Simple commands like "open netflix" work now.", "The AI
@@ -284,7 +290,7 @@ The connection is plain HTTP to the machine's Tailscale address. Android already
 ## Changes
 
 v1.1 → v1.2 (2026-12-05, AI-on-demand lane), additive only:
-- Added: `BrainConfig.powerModelUrl/powerModelId/powerModelTimeoutMs/aiWakeUrl/aiKeepaliveMs/aiWakeTimeoutMs`
+- Added: `BrainConfig.powerModelUrl/powerModelId/powerModelTimeoutMs/aiWakeUrl/aiKeepaliveMs/aiWakeTimeoutMs/aiActiveWindowMs`
   and `withPowerMode()`; `RemoteBrain.setForeground()`; `TvSnapshot.ai`; `ai.OpenAiCompatModel`,
   `ai.AiWaker`, `ai.AiWake`; `LocalPlanner(waker)`. See §8.
 

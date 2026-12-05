@@ -41,6 +41,7 @@ data class BrainConfig(
     /** While the app is in the foreground, wake the AI manager this often (ms). */
     val aiKeepaliveMs: Long = 300_000,
     val aiWakeTimeoutMs: Long = 3_000,
+    val aiActiveWindowMs: Long = 1_800_000, // keepalives stop this long after the last command
 ) {
     // Swift-friendly builders (Kotlin/Native exports no default arguments).
     fun withTv(host: String?, mac: String?): BrainConfig = copy(tvHost = host, tvMac = mac)
