@@ -1,0 +1,170 @@
+package app.remotetv.shared.core
+
+import app.remotetv.shared.BrainConfig
+import app.remotetv.shared.BrainPrompt
+import app.remotetv.shared.LinkState
+import app.remotetv.shared.MemoryStore
+import app.remotetv.shared.RemoteBrain
+import app.remotetv.shared.Status
+import app.remotetv.shared.exec.ExecRig
+import app.remotetv.shared.exec.ExecutorClient
+import app.remotetv.shared.exec.TcpTransport
+import app.remotetv.shared.jsonOf
+import app.remotetv.shared.testutil.SimProcess
+import app.remotetv.shared.tv.SamsungTv
+import app.remotetv.shared.tv.TvConfig
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.int
+import kotlinx.serialization.json.boolean
+import java.io.File
+import java.net.ServerSocket
+import java.net.Socket
+import java.nio.file.Files
+import kotlin.test.AfterTest
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertTrue
+
+/**
+ * End to end, no hub: RemoteBrain (phone) -> Python Samsung simulator over WSS/REST/UPnP, and
+ * -> Python mock executor (the gadget stand-in) over TCP+TLS with a pinned key, where the mock
+ * executor drives the same simulated TV (`--mock-sim`).
+ */
+class BrainE2eTest {
+    private val closers = mutableListOf<() -> Unit>()
+
+    @AfterTest
+    fun tearDown() { closers.reversed().forEach { runCatching { it() } } }
+
+    private fun simState(sim: SimProcess) = Json.parseToJsonElement(sim.get("/_sim/state")).jsonObject
+
+    /** Mock executor bound to [sim] + TLS bridge; returns (port, pin). */
+    private fun gadgetFor(sim: SimProcess): Pair<Int, String> {
+        val dir = Files.createTempDirectory("rge").toFile()
+        val sock = File(dir, "x.sock")
+        val py = ExecRig.python
+        val ex = ProcessBuilder(py, "-m", "remotetv_exec", "--mock", "--socket", sock.absolutePath,
+            "--mock-tv-power", "standby", "--mock-sim", sim.controlUrl)
+            .directory(ExecRig.hub).redirectErrorStream(true).redirectOutput(File(dir, "exec.out")).start()
+        closers += { ex.destroyForcibly(); dir.deleteRecursively() }
+        val deadline = System.currentTimeMillis() + 15_000
+        while (!sock.exists()) { check(System.currentTimeMillis() < deadline) { "mock exec did not start" }; Thread.sleep(50) }
+        // reuse ExecRig's cert (its pin is known)
+        val script = File(javaClass.classLoader.getResource("exec_tcp_bridge.py")!!.toURI()).absolutePath
+        val port = app.remotetv.shared.testutil.Ports.ephemeral()
+        val certDir = ExecRig.dir
+        val br = ProcessBuilder(py, "-I", script, "--unix", sock.absolutePath, "--port", "$port",
+            "--cert", File(certDir, "c.pem").absolutePath, "--key", File(certDir, "k.pem").absolutePath)
+            .directory(dir).redirectErrorStream(true).redirectOutput(File(dir, "bridge.out")).start()
+        closers += { br.destroyForcibly() }
+        while (runCatching { Socket("127.0.0.1", port).close(); false }.getOrDefault(true)) {
+            check(System.currentTimeMillis() < deadline) { "bridge did not start" }; Thread.sleep(50)
+        }
+        return port to ExecRig.pin
+    }
+
+    @Test fun pairsAndControlsTvFromConfig() = runBlocking<Unit> {
+        val sim = SimProcess.start(); closers += { sim.close() }
+        val b = Python.brain(BrainConfig(tvHost = "127.0.0.1", tvRestPort = sim.portBase + 1, tvWsPort = sim.portBase + 2,
+            tvUpnpPort = sim.portBase + 197, keyIntervalMs = 20))
+        closers += { runBlocking { b.stop() } }
+        assertTrue(b.state.value.tv != LinkState.CONNECTED)
+        val pr = b.pairTv()
+        assertTrue(pr.ok, pr.message)
+        assertEquals(LinkState.CONNECTED, b.state.value.tv)
+
+        assertEquals(Status.SENT_UNVERIFIED, b.key("volume_up").status)
+        val v = b.tool("set_volume", jsonOf("level" to 25))
+        assertEquals(Status.VERIFIED, v.status, v.detail)
+        assertEquals(25, simState(sim)["volume"]!!.jsonPrimitive.int)
+
+        val apps = b.apps()
+        assertTrue(apps.any { it.name == "Netflix" }, "$apps")
+        val o = b.request("open netflix")
+        assertEquals("tier1", o.tier)
+        assertEquals(Status.VERIFIED, o.status, o.detail)
+
+        val m = b.request("mute")
+        assertTrue(m.status == Status.VERIFIED, m.detail)
+        assertTrue(simState(sim)["muted"]!!.jsonPrimitive.boolean)
+
+        // loudness guard with confirmation, end to end
+        coroutineScope {
+            val p = async { b.prompts.first() }
+            val req = async { b.request("set the volume to 80") }
+            val pr2: BrainPrompt = withTimeout(5000) { p.await() }
+            b.answer(pr2.id, "Confirm")
+            assertEquals(Status.VERIFIED, req.await().status)
+        }
+        assertEquals(80, simState(sim)["volume"]!!.jsonPrimitive.int)
+
+        val t = b.tool("type_text", jsonOf("text" to "hello", "submit" to false))
+        assertTrue(t.status == Status.SENT_UNVERIFIED || t.status == Status.VERIFIED, t.detail)
+    }
+
+    @Test fun deniedPairingIsReported() = runBlocking<Unit> {
+        val sim = SimProcess.start(listOf("--pairing", "deny")); closers += { sim.close() }
+        val b = Python.brain(BrainConfig(tvHost = "127.0.0.1", tvRestPort = sim.portBase + 1, tvWsPort = sim.portBase + 2,
+            tvUpnpPort = sim.portBase + 197))
+        closers += { runBlocking { b.stop() } }
+        val pr = b.pairTv()
+        assertTrue(!pr.ok)
+        assertEquals(LinkState.DENIED, pr.state, pr.message)
+    }
+
+    @Test fun gadgetPowersTvOnViaCecAndTypesOverHid() = runBlocking<Unit> {
+        val sim = SimProcess.start(listOf("--start-power", "standby")); closers += { sim.close() }
+        val (port, pin) = gadgetFor(sim)
+        val store = MemoryStore()
+        val tv = SamsungTv(TvConfig.forSim(sim.portBase), store)
+        val ex = ExecutorClient({ TcpTransport("127.0.0.1", port, true, pin) })
+        val b = RemoteBrain(BrainConfig(keyIntervalMs = 20, wakeTimeoutMs = 15_000, uiReadyMs = 200), store, emptyList(), tv, ex)
+        closers += { runBlocking { b.stop() } }
+        b.start()
+        withTimeout(10_000) { while (b.state.value.gadget != LinkState.CONNECTED) delay(50) }
+        assertTrue(b.capabilities.value.gadget["cec"] == true, "${b.capabilities.value.gadget}")
+        assertEquals(listOf("network_text", "hid_typing"), b.capabilities.value.textMethods)
+
+        val on = b.request("turn on the tv")
+        assertEquals(Status.VERIFIED, on.status, on.detail)
+        assertEquals("on", simState(sim)["power"]!!.jsonPrimitive.content)
+        b.pairTv()
+
+        val k = b.key("ok")
+        assertTrue(k.status == Status.SENT_UNVERIFIED, k.detail)
+        val t = b.text("abc")
+        assertEquals("hid", t.channel, t.detail)
+
+        val off = b.key("power_off")
+        assertTrue(off.status == Status.VERIFIED || off.status == Status.SENT_UNVERIFIED, off.detail)
+        assertEquals("cec", off.channel)
+        withTimeout(5000) { while (simState(sim)["power"]!!.jsonPrimitive.content == "on") delay(100) }
+    }
+
+    @Test fun gadgetPairingTofuThenPinMismatch() = runBlocking<Unit> {
+        val sim = SimProcess.start(); closers += { sim.close() }
+        val (port, pin) = gadgetFor(sim)
+        val store = MemoryStore()
+        val b = RemoteBrain(BrainConfig(), store, emptyList())
+        closers += { runBlocking { b.stop() } }
+        val r1 = b.pairGadget("127.0.0.1", port, null)
+        assertTrue(r1.ok, r1.message)
+        assertEquals(pin, r1.pinSha256)
+        assertEquals(pin, store.get("gadget.pin.127.0.0.1"))
+        val r2 = b.pairGadget("127.0.0.1", port, "00".repeat(32))
+        assertTrue(!r2.ok, "wrong pin must fail")
+        assertEquals(LinkState.UNREACHABLE, b.state.value.gadget)
+    }
+
+    private object Python {
+        fun brain(cfg: BrainConfig) = RemoteBrain(cfg, MemoryStore(), emptyList())
+    }
+}

@@ -1,0 +1,509 @@
+package app.remotetv.shared.tv
+
+import app.remotetv.shared.AppInfo
+import app.remotetv.shared.KeyValueStore
+import app.remotetv.shared.Status
+import app.remotetv.shared.StepResult
+import app.remotetv.shared.TVState
+import app.remotetv.shared.ToolCall
+import app.remotetv.shared.bool
+import app.remotetv.shared.core.TvDriver
+import app.remotetv.shared.jsonOf
+import app.remotetv.shared.monoMs
+import app.remotetv.shared.str
+import io.ktor.client.HttpClient
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlin.io.encoding.Base64
+import kotlin.io.encoding.ExperimentalEncodingApi
+
+/**
+ * Samsung Tizen driver over WSS :8002, REST :8001, UPnP :9197 and Wake-on-LAN
+ * (port of hub/remotetv/tv/driver.py `SamsungTVDriver`).
+ *
+ * Status rules (plan 4.6/4.7): relative actions (keys, text, volume steps, toggles) are sent once;
+ * `FAILED` means delivery provably did not happen (`data.delivered == false`). A sent key is
+ * `SENT_UNVERIFIED`. Absolute actions (launch, set volume, set mute) are verified by readback.
+ *
+ * The TV token, certificate pin and learned MAC live in [store] under `tv.token.<host>`,
+ * `tv.cert.<host>`, `tv.mac.<host>`.
+ */
+@OptIn(ExperimentalCoroutinesApi::class)
+class SamsungTv(
+    val cfg: TvConfig,
+    store: KeyValueStore,
+    http: HttpClient? = null,
+) : TvDriver {
+    private val serial = Dispatchers.Default.limitedParallelism(1)
+    private val scope = CoroutineScope(SupervisorJob() + serial)
+    private var lastPeerCert: String? = null
+    private val ownsHttp = http == null
+    private var httpClient: HttpClient? = http
+    private fun http(): HttpClient = httpClient ?: createTvHttpClient { _, fp -> lastPeerCert = fp }.also { httpClient = it }
+
+    val tokens = TvTokens(store, cfg.host)
+    private val listeners = mutableListOf<TvListener>()
+    val rest = TvRest(cfg, ::http)
+    val upnp = TvUpnp(cfg, ::http)
+    private val remote = RemoteChannel(cfg, tokens, ::http, ::emit, ::probe, scope,
+        peerCert = { lastPeerCert }, resetPeerCert = { lastPeerCert = null })
+    private val keyLock = Mutex()
+    private var lastKeyAt = 0L
+    private var textSession = false
+    private var lastLaunched: String? = null
+    private var appsCache: List<AppInfo>? = null
+    private var wakeSentAt: Long? = null
+    private var restReachable: Boolean? = null
+    private var strongOn = false
+    var device: JsonObject = JsonObject(emptyMap())
+        private set
+
+    // ------------------------------------------------------------ plumbing
+    /** cb(event, data). Events: "conn_state" {"state","detail"}, "cert_changed", and every TV event. */
+    fun addListener(cb: TvListener) { listeners.add(cb) }
+
+    private fun emit(event: String, data: JsonObject) {
+        for (cb in listeners.toList()) try { cb(event, data) } catch (_: Exception) {}
+    }
+
+    private suspend fun probe(): Boolean = try { rest.deviceInfo(1500); true } catch (e: Exception) {
+        if (e is kotlin.coroutines.cancellation.CancellationException) throw e; false
+    }
+
+    override val connectionState: String get() = remote.state
+    override val paired: Boolean get() = remote.hasCredentials()
+    val imeOpen: Boolean get() = remote.imeOpen
+    val certChanged: Boolean get() = remote.certChanged
+
+    private suspend fun <T> on(block: suspend () -> T): T = withContext(serial) { block() }
+
+    // ------------------------------------------------------------ lifecycle
+    /** Open the remote channel (pairs if needed: the TV shows Allow; listen for
+     *  conn_state=awaiting_allow). Throws [TvUnreachable] / [PairingException]. */
+    override suspend fun connect() = on {
+        remote.connect()
+        scope.launch { refreshDeviceInfo() }
+        Unit
+    }
+
+    /** Explicit pairing from the app. Returns the final connection state value. Never throws. */
+    suspend fun pair(): String = on {
+        try { remote.connect() } catch (e: TvUnreachable) {} catch (e: PairingException) {}
+        remote.state
+    }
+
+    /** tv.prewarm (6.2): reopen the socket if it dropped, without prompting a new pairing. */
+    override suspend fun prewarm() = on { ensureWs(); Unit }
+
+    fun forgetPairing() { tokens.token = null }
+    fun acceptNewCert() = remote.acceptNewCert()
+
+    override suspend fun close() {
+        on { remote.close() }
+        if (ownsHttp) httpClient?.close()
+        httpClient = null
+        scope.cancel()
+    }
+
+    /** Close the WebSocket as if the network dropped (tests). */
+    suspend fun dropForTest() = on { remote.dropForTest() }
+
+    private suspend fun ensureWs(): Boolean {
+        if (remote.connected) return true
+        if (!remote.hasCredentials()) return false  // never raise a surprise Allow prompt from a command
+        return try { remote.connect(); true } catch (e: TvUnreachable) { false } catch (e: PairingException) { false }
+    }
+
+    private suspend fun refreshDeviceInfo(): JsonObject {
+        val info = try { rest.deviceInfo() } catch (e: TvUnreachable) { return device } catch (e: TvHttpError) { return device }
+        device = info
+        val mac = (info["device"] as? JsonObject)?.get("wifiMac").str
+        if (!mac.isNullOrEmpty() && cfg.macWireless.isEmpty() && tokens.macWireless != mac) tokens.macWireless = mac
+        return info
+    }
+
+    suspend fun deviceInfo(): JsonObject = on { refreshDeviceInfo() }
+
+    // ------------------------------------------------------------------ keys
+    private suspend fun sendPaced(msg: JsonObject) {
+        keyLock.withLock {
+            val gap = cfg.keyIntervalMs - (monoMs() - lastKeyAt)
+            if (gap > 0) delay(gap)
+            try { remote.send(msg) } finally { lastKeyAt = monoMs() }
+        }
+    }
+
+    override suspend fun sendKey(key: String, press: String): StepResult = on { sendKeyImpl(key, press) }
+
+    private suspend fun sendKeyImpl(key: String, press: String = "Click"): StepResult {
+        val args = jsonOf("key" to key, "press" to press)
+        if (press !in VALID_PRESS || key.isEmpty())
+            return r("send_key", args, Status.FAILED, "samsung_ws", "invalid key or press", "delivered" to false)
+        if (!ensureWs())
+            return r("send_key", args, Status.FAILED, "samsung_ws", "not connected (${remote.state})",
+                "delivered" to false, "conn_state" to remote.state)
+        val msg = jsonOf("method" to "ms.remote.control",
+            "params" to mapOf("Cmd" to press, "DataOfCmd" to key, "Option" to "false", "TypeOfRemote" to "SendRemoteKey"))
+        try {
+            sendPaced(msg)
+        } catch (e: NotConnected) {
+            return r("send_key", args, Status.FAILED, "samsung_ws", e.message ?: "", "delivered" to false,
+                "conn_state" to remote.state)
+        }
+        if (key == "KEY_POWER" || key == "KEY_POWEROFF") strongOn = false
+        return r("send_key", args, Status.SENT_UNVERIFIED, "samsung_ws", "sent", "delivered" to true)
+    }
+
+    /** Send a sequence once, paced. Stops at the first delivery failure. */
+    suspend fun sendKeys(keys: List<String>, repeat: Int = 1): StepResult = on { sendKeysImpl(keys, repeat) }
+
+    private suspend fun sendKeysImpl(keys: List<String>, repeat: Int): StepResult {
+        var sent = 0
+        val rep = maxOf(1, repeat)
+        val total = keys.size * rep
+        val args = jsonOf("keys" to keys, "repeat" to repeat)
+        repeat(rep) {
+            for (k in keys) {
+                val res = sendKeyImpl(k)
+                if (res.status == Status.FAILED)
+                    return r("press_keys", args, if (sent == 0) Status.FAILED else Status.SENT_UNVERIFIED, "samsung_ws",
+                        "sent $sent of $total: ${res.detail}", "delivered" to (sent > 0), "sent" to sent, "total" to total)
+                sent++
+            }
+        }
+        return r("press_keys", args, Status.SENT_UNVERIFIED, "samsung_ws", "sent",
+            "delivered" to true, "sent" to sent, "total" to total)
+    }
+
+    /** Pointer move over the remote channel (not paced like keys). */
+    override suspend fun movePointer(dx: Int, dy: Int): StepResult = on {
+        val args = jsonOf("dx" to dx, "dy" to dy)
+        if (!ensureWs()) return@on r("pointer", args, Status.FAILED, "samsung_ws", "not connected", "delivered" to false)
+        val msg = jsonOf("method" to "ms.remote.control",
+            "params" to mapOf("Cmd" to "Move", "Position" to mapOf("x" to dx, "y" to dy, "Time" to "0"),
+                "TypeOfRemote" to "ProcessMouseDevice"))
+        try { remote.send(msg) } catch (e: NotConnected) {
+            return@on r("pointer", args, Status.FAILED, "samsung_ws", e.message ?: "", "delivered" to false)
+        }
+        r("pointer", args, Status.SENT_UNVERIFIED, "samsung_ws", "sent", "delivered" to true)
+    }
+
+    // ------------------------------------------------------------------ apps
+    override suspend fun launchApp(appId: String): StepResult = on {
+        val args = jsonOf("app_id" to appId)
+        var channel: String? = "samsung_rest"
+        try {
+            rest.launch(appId)
+        } catch (e: TvHttpError) {
+            if (e.status == 404) return@on r("launch_app", args, Status.FAILED, "samsung_rest", "app not installed",
+                "delivered" to true, "not_installed" to true)
+            channel = wsLaunch(appId)
+        } catch (e: TvUnreachable) {
+            channel = wsLaunch(appId)
+        }
+        if (channel == null) return@on r("launch_app", args, Status.FAILED, "samsung_rest",
+            "TV unreachable (REST and WebSocket)", "delivered" to false)
+        lastLaunched = appId
+        val deadline = monoMs() + cfg.launchVerifyMs
+        var last: JsonObject? = null
+        while (monoMs() < deadline) {
+            delay(250)
+            last = try { rest.appStatus(appId) } catch (e: TvUnreachable) { break } catch (e: TvHttpError) { break }
+            if (last != null && (last["visible"].bool == true || ("visible" !in last && last["running"].bool == true)))
+                return@on r("launch_app", args, Status.VERIFIED, channel, "app is in foreground",
+                    "delivered" to true, "app_status" to last)
+        }
+        r("launch_app", args, Status.SENT_UNVERIFIED, channel, "launch sent; foreground not confirmed",
+            "delivered" to true, "app_status" to last)
+    }
+
+    private suspend fun wsLaunch(appId: String): String? {
+        if (!ensureWs()) return null
+        val msg = jsonOf("method" to "ms.channel.emit", "params" to mapOf("event" to "ed.apps.launch", "to" to "host",
+            "data" to mapOf("action_type" to cfg.launchActionType, "appId" to appId, "metaTag" to "")))
+        return try { remote.send(msg); "samsung_ws" } catch (e: NotConnected) { null }
+    }
+
+    suspend fun closeApp(appId: String): StepResult = on {
+        try { rest.closeApp(appId) } catch (e: Exception) {
+            if (e is kotlin.coroutines.cancellation.CancellationException) throw e
+            return@on r("close_app", jsonOf("app_id" to appId), Status.FAILED, "samsung_rest", e.message ?: "")
+        }
+        r("close_app", jsonOf("app_id" to appId), Status.SENT_UNVERIFIED, "samsung_rest", "sent")
+    }
+
+    suspend fun appStatus(appId: String): JsonObject? = on { appStatusImpl(appId) }
+
+    private suspend fun appStatusImpl(appId: String): JsonObject? =
+        try { rest.appStatus(appId) } catch (e: TvUnreachable) { null } catch (e: TvHttpError) { null }
+
+    override suspend fun listApps(): List<AppInfo> = listApps(refresh = false)
+
+    suspend fun listApps(refresh: Boolean): List<AppInfo> = on {
+        appsCache?.let { if (!refresh) return@on it.toList() }
+        val apps = mutableListOf<AppInfo>()
+        if (ensureWs()) {
+            val reply = try {
+                remote.waitEvent("ed.installedApp.get", cfg.installedAppsTimeoutMs) {
+                    remote.send(jsonOf("method" to "ms.channel.emit",
+                        "params" to mapOf("event" to "ed.installedApp.get", "to" to "host")))
+                }
+            } catch (e: NotConnected) { null }
+            val items = ((reply?.get("data") as? JsonObject)?.get("data") as? JsonArray) ?: JsonArray(emptyList())
+            for (it in items) {
+                val o = it as? JsonObject ?: continue
+                val id = o["appId"].str ?: continue
+                if (id.isEmpty()) continue
+                apps.add(AppInfo(id, o["name"].str?.takeIf { n -> n.isNotEmpty() } ?: id))
+            }
+        }
+        if (apps.isEmpty()) apps.addAll(probeCatalog())
+        if (apps.isNotEmpty()) appsCache = apps.toList()
+        apps.toList()
+    }
+
+    private suspend fun probeCatalog(): List<AppInfo> = coroutineScope {
+        val sem = Semaphore(8)
+        val cands = TvCatalog.allCandidateIds()
+        val found = cands.map { (id, name) ->
+            async {
+                sem.withPermit {
+                    val st = try { rest.appStatus(id) } catch (e: TvUnreachable) { return@withPermit null }
+                        catch (e: TvHttpError) { return@withPermit null }
+                    if (st == null) null else AppInfo(id, st["name"].str?.takeIf { it.isNotEmpty() } ?: name)
+                }
+            }
+        }.awaitAll()
+        val seen = mutableSetOf<String>()
+        val out = mutableListOf<AppInfo>()
+        for ((a, c) in found.zip(cands)) if (a != null && seen.add(c.second)) out.add(a)
+        out
+    }
+
+    // ------------------------------------------------------------------ text
+    /** network_text (6.9): sends the whole string (replaces the TV keyboard field). */
+    @OptIn(ExperimentalEncodingApi::class)
+    override suspend fun sendText(text: String, submit: Boolean): StepResult = on {
+        val args = jsonOf("text" to if (text.isNotEmpty()) "<redacted>" else "", "submit" to submit)
+        if (!ensureWs()) return@on r("type_text", args, Status.FAILED, "samsung_ws", "not connected",
+            "delivered" to false, "method" to "network_text")
+        try {
+            if (cfg.textReceivedBroadcast && !textSession)
+                remote.send(jsonOf("method" to "ms.channel.emit",
+                    "params" to mapOf("event" to "custom.remote.textReceived", "to" to "broadcast")))
+            textSession = true
+            if (text.isNotEmpty())
+                remote.send(jsonOf("method" to "ms.remote.control", "params" to mapOf(
+                    "Cmd" to Base64.encode(text.encodeToByteArray()), "DataOfCmd" to "base64",
+                    "TypeOfRemote" to "SendInputString")))
+        } catch (e: NotConnected) {
+            return@on r("type_text", args, Status.FAILED, "samsung_ws", e.message ?: "", "delivered" to false,
+                "method" to "network_text")
+        }
+        if (submit) {
+            val res = endTextImpl()
+            if (res.status == Status.FAILED) return@on r("type_text", args, Status.SENT_UNVERIFIED, "samsung_ws",
+                "text sent; submit failed", "delivered" to true, "method" to "network_text")
+        }
+        r("type_text", args, Status.SENT_UNVERIFIED, "samsung_ws", "sent", "delivered" to true,
+            "method" to "network_text", "ime_open" to remote.imeOpen)
+    }
+
+    /** Submit / close the TV keyboard (SendInputEnd, or Enter per profile). */
+    suspend fun endText(): StepResult = on { endTextImpl() }
+
+    private suspend fun endTextImpl(): StepResult {
+        textSession = false
+        if (cfg.textSubmit == "enter") return sendKeyImpl("KEY_ENTER")
+        if (!ensureWs()) return r("end_text", JsonObject(emptyMap()), Status.FAILED, "samsung_ws", "not connected", "delivered" to false)
+        try {
+            remote.send(jsonOf("method" to "ms.remote.control", "params" to mapOf("TypeOfRemote" to "SendInputEnd")))
+        } catch (e: NotConnected) {
+            return r("end_text", JsonObject(emptyMap()), Status.FAILED, "samsung_ws", e.message ?: "", "delivered" to false)
+        }
+        return r("end_text", JsonObject(emptyMap()), Status.SENT_UNVERIFIED, "samsung_ws", "sent", "delivered" to true)
+    }
+
+    // ---------------------------------------------------------------- volume
+    private val volumeReadable: Boolean get() = cfg.audioOutput == "tv_speakers"
+
+    override suspend fun getVolume(): Int? = on { getVolumeImpl() }
+
+    private suspend fun getVolumeImpl(): Int? {
+        if (!volumeReadable) return null
+        return try { upnp.getVolume() } catch (e: TvUnreachable) { null } catch (e: TvHttpError) { null }
+            catch (e: IllegalArgumentException) { null }
+    }
+
+    override suspend fun getMute(): Boolean? = on { getMuteImpl() }
+
+    private suspend fun getMuteImpl(): Boolean? {
+        if (!volumeReadable) return null
+        return try { upnp.getMute() } catch (e: TvUnreachable) { null } catch (e: TvHttpError) { null }
+            catch (e: IllegalArgumentException) { null }
+    }
+
+    override suspend fun setVolume(level: Int): StepResult = on {
+        val lvl = level.coerceIn(0, 100)
+        val args = jsonOf("level" to lvl)
+        if (!volumeReadable) return@on r("set_volume", args, Status.UNSUPPORTED, "upnp",
+            "absolute volume not available for audio output '${cfg.audioOutput}'; offer up/down", "delivered" to false)
+        try { upnp.setVolume(lvl) } catch (e: TvUnreachable) {
+            return@on r("set_volume", args, Status.FAILED, "upnp", e.message ?: "", "delivered" to false)
+        } catch (e: TvHttpError) {
+            return@on r("set_volume", args, Status.FAILED, "upnp", e.message ?: "", "delivered" to false)
+        }
+        val got = getVolumeImpl()
+        if (got == lvl) r("set_volume", args, Status.VERIFIED, "upnp", "volume $got", "delivered" to true, "volume" to got)
+        else r("set_volume", args, Status.SENT_UNVERIFIED, "upnp", if (got != null) "readback mismatch" else "no readback",
+            "delivered" to true, "volume" to got)
+    }
+
+    /** Relative: steps sent once over the WS key channel; readback if any. */
+    suspend fun adjustVolume(delta: Int): StepResult = on {
+        val args = jsonOf("delta" to delta)
+        if (delta == 0) return@on r("adjust_volume", args, Status.VERIFIED, null, "no change")
+        val before = getVolumeImpl()
+        val res = sendKeysImpl(listOf(if (delta > 0) "KEY_VOLUP" else "KEY_VOLDOWN"), kotlin.math.abs(delta))
+        if (res.status == Status.FAILED) return@on r("adjust_volume", args, Status.FAILED, "samsung_ws", res.detail, "delivered" to false)
+        delay(50)
+        val after = getVolumeImpl()
+        val sent = (res.data["sent"] as? kotlinx.serialization.json.JsonPrimitive)?.content?.toIntOrNull() ?: 0
+        if (before != null && after != null && after == (before + if (delta > 0) sent else -sent).coerceIn(0, 100) &&
+            sent == kotlin.math.abs(delta))
+            r("adjust_volume", args, Status.VERIFIED, "samsung_ws", "volume $after", "delivered" to true, "volume" to after, "sent" to sent)
+        else r("adjust_volume", args, Status.SENT_UNVERIFIED, "samsung_ws", res.detail, "delivered" to true, "volume" to after, "sent" to sent)
+    }
+
+    /** UPnP setter, verified by readback; falls back to the toggle key if the setter is not reachable. */
+    override suspend fun setMute(on: Boolean): StepResult = on { setMuteImpl(on) }
+
+    /** Toggle mute with KEY_MUTE (reported as "toggled"). */
+    suspend fun toggleMute(): StepResult = on { setMuteImpl(null) }
+
+    private suspend fun setMuteImpl(on: Boolean?): StepResult {
+        val args = jsonOf("on" to (on ?: "toggle"))
+        if (on != null && volumeReadable) {
+            try {
+                upnp.setMute(on)
+                val got = getMuteImpl()
+                return if (got == on) r("mute", args, Status.VERIFIED, "upnp", "muted=$got", "delivered" to true, "muted" to got)
+                else r("mute", args, Status.SENT_UNVERIFIED, "upnp", "readback mismatch", "delivered" to true, "muted" to got)
+            } catch (e: TvUnreachable) {
+            } catch (e: TvHttpError) {
+            }
+        }
+        val res = sendKeyImpl("KEY_MUTE")
+        return res.copy(tool = ToolCall("mute", args), detail = if (res.status != Status.FAILED) "toggled" else res.detail)
+    }
+
+    // ----------------------------------------------------------------- power
+    override suspend fun wakeOnLan(): StepResult = on {
+        val macs = cfg.macs.toMutableList()
+        tokens.macWireless?.let { if (it !in macs) macs.add(it) }
+        if (macs.isEmpty()) return@on r("wake_on_lan", JsonObject(emptyMap()), Status.UNSUPPORTED, "wol",
+            "no TV MAC known (set macWired/macWireless)", "delivered" to false)
+        val n = try {
+            Wol.send(macs, cfg.wolHost, cfg.wolPort, cfg.wolPackets, cfg.wolIntervalMs)
+        } catch (e: Exception) {
+            if (e is kotlin.coroutines.cancellation.CancellationException) throw e
+            return@on r("wake_on_lan", JsonObject(emptyMap()), Status.FAILED, "wol", e.message ?: "", "delivered" to false)
+        }
+        wakeSentAt = monoMs()
+        r("wake_on_lan", JsonObject(emptyMap()), Status.SENT_UNVERIFIED, "wol", "$n packets",
+            "delivered" to true, "macs" to macs, "packets" to n)
+    }
+
+    /** Poll until REST answers (or timeout). Power evidence is "strong" after an
+     *  unreachable->answering transition following WoL. */
+    suspend fun waitUntilOn(timeoutMs: Long, pollMs: Long = 500): TVState = on {
+        val deadline = monoMs() + timeoutMs
+        var st = getStateImpl(false)
+        while (st.power != "on" && monoMs() < deadline) {
+            delay(pollMs)
+            st = getStateImpl(false)
+        }
+        st
+    }
+
+    /** Readiness wait (6.6 step 8): wait for the remote channel to be connected. */
+    suspend fun waitWs(timeoutMs: Long): Boolean = on {
+        val deadline = monoMs() + timeoutMs
+        while (monoMs() < deadline) {
+            if (ensureWs()) return@on true
+            delay(500)
+        }
+        remote.connected
+    }
+
+    // ----------------------------------------------------------------- state
+    override suspend fun getState(): TVState = getState(readVolume = true)
+
+    suspend fun getState(readVolume: Boolean): TVState = on { getStateImpl(readVolume) }
+
+    private suspend fun getStateImpl(readVolume: Boolean): TVState {
+        val now = monoMs()
+        val ev = mutableMapOf<String, String>()
+        val (info, reachable) = try { rest.deviceInfo(minOf(1500, cfg.restTimeoutMs)) to true }
+            catch (e: TvUnreachable) { JsonObject(emptyMap()) to false } catch (e: TvHttpError) { JsonObject(emptyMap()) to false }
+        val prev = restReachable
+        restReachable = reachable
+        if (!reachable) {
+            strongOn = false
+            if (remote.connected && "ws_session" in cfg.evidenceStrong) return TVState(power = "on", evidence = mapOf("power" to "strong"))
+            return TVState(power = "standby", evidence = mapOf("power" to "weak"))   // could be the network (4.4)
+        }
+        if (info.isNotEmpty()) device = info
+        if (prev == false && wakeSentAt != null && now - wakeSentAt!! < WAKE_WINDOW_MS) strongOn = true
+        val pf = ((info["device"] as? JsonObject)?.get("PowerState").str ?: "").lowercase()
+        val strongField = "rest_power_field" in cfg.evidenceStrong
+        val power: String
+        if (pf == "standby" || pf == "off") {
+            power = "standby"
+            ev["power"] = if (strongField) "strong" else "weak"
+            strongOn = false
+        } else {
+            power = "on"
+            val strong = strongOn || (pf == "on" && strongField) || (remote.connected && "ws_session" in cfg.evidenceStrong)
+            ev["power"] = if (strong) "strong" else "weak"
+        }
+        var volume: Int? = null
+        var muted: Boolean? = null
+        var app: String? = null
+        if (power == "on" && readVolume && volumeReadable) {
+            volume = getVolumeImpl()?.also { ev["volume"] = "strong" }
+            muted = getMuteImpl()?.also { ev["muted"] = "strong" }
+        }
+        val ll = lastLaunched
+        if (power == "on" && ll != null) {
+            val s = appStatusImpl(ll)
+            if (s != null && s["visible"].bool == true) { app = ll; ev["app"] = "strong" }
+        }
+        return TVState(power = power, volume = volume, muted = muted, app = app, evidence = ev)
+    }
+
+    companion object {
+        val VALID_PRESS = setOf("Click", "Press", "Release")
+        /** An unreachable->answering transition this soon after WoL is "strong" evidence. */
+        const val WAKE_WINDOW_MS = 120_000L
+
+        private fun r(name: String, args: JsonObject, status: Status, channel: String?, detail: String = "",
+                      vararg data: Pair<String, Any?>): StepResult =
+            StepResult(ToolCall(name, args), status, channel, detail, jsonOf(*data))
+    }
+}

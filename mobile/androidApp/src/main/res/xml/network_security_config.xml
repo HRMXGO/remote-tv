@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The TV speaks plain HTTP on :8001 (REST) and :9197 (UPnP) on the LAN, and wss on :8002 with
+     a self-signed certificate (handled in :shared). Cleartext is needed for LAN addresses only;
+     Android cannot scope by private range, so it is allowed and the brain only ever dials the
+     configured TV host. The model download uses https. -->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="true" />
+</network-security-config>

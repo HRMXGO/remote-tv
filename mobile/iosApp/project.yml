@@ -1,0 +1,88 @@
+# XcodeGen spec: `brew install xcodegen && xcodegen generate` (in mobile/iosApp) → RemoteTV.xcodeproj
+name: RemoteTV
+options:
+  bundleIdPrefix: app.remotetv
+  deploymentTarget:
+    iOS: "18.0"
+  xcodeVersion: "26.0"
+  defaultConfig: Debug
+  developmentLanguage: en
+
+packages:
+  RemoteTVCore:
+    path: RemoteTVCore
+
+settings:
+  base:
+    SWIFT_VERSION: "6.0"
+    TARGETED_DEVICE_FAMILY: "1"
+    MARKETING_VERSION: "0.2.0"
+    CURRENT_PROJECT_VERSION: "1"
+    # DEVELOPMENT_TEAM: ABCDE12345   # set yours (or in Xcode › Signing & Capabilities)
+
+targets:
+  RemoteTV:
+    type: application
+    platform: iOS
+    sources:
+      - path: RemoteTV/Sources
+    info:
+      path: RemoteTV/Info.plist
+    entitlements:
+      path: RemoteTV/RemoteTV.entitlements
+    preBuildScripts:
+      # Builds the KMP framework `Shared` (mobile/shared) for the current SDK/arch and puts it in
+      # mobile/shared/build/xcode-frameworks/$(CONFIGURATION)/$(SDK_NAME).
+      - name: Build KMP Shared framework
+        basedOnDependencyAnalysis: false
+        script: |
+          set -e
+          if [ -z "$JAVA_HOME" ] && [ -d /opt/homebrew/opt/openjdk@17 ]; then export JAVA_HOME=/opt/homebrew/opt/openjdk@17; fi
+          cd "$SRCROOT/.."
+          ./gradlew :shared:embedAndSignAppleFrameworkForXcode
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: app.remotetv.phone
+        PRODUCT_NAME: RemoteTV
+        INFOPLIST_FILE: RemoteTV/Info.plist
+        CODE_SIGN_ENTITLEMENTS: RemoteTV/RemoteTV.entitlements
+        ENABLE_USER_SCRIPT_SANDBOXING: NO          # the Gradle step writes outside the sandbox
+        FRAMEWORK_SEARCH_PATHS: "$(inherited) $(SRCROOT)/../shared/build/xcode-frameworks/$(CONFIGURATION)/$(SDK_NAME)"
+        OTHER_LDFLAGS: "$(inherited) -framework Shared"
+        ASSETCATALOG_COMPILER_APPICON_NAME: ""
+    dependencies:
+      - package: RemoteTVCore
+        product: RemoteTVCore
+      - target: RemoteTVControls
+        embed: true
+
+  RemoteTVControls:
+    type: app-extension
+    platform: iOS
+    sources:
+      - path: RemoteTVControls/Sources
+    info:
+      path: RemoteTVControls/Info.plist
+    entitlements:
+      path: RemoteTVControls/RemoteTVControls.entitlements
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: app.remotetv.phone.controls
+        PRODUCT_NAME: RemoteTVControls
+        INFOPLIST_FILE: RemoteTVControls/Info.plist
+        CODE_SIGN_ENTITLEMENTS: RemoteTVControls/RemoteTVControls.entitlements
+        SKIP_INSTALL: YES
+    dependencies:
+      # The extension does not link the KMP framework: one key over the TV's WebSocket needs only
+      # RemoteTVCore, which keeps the extension small (memory limits) and fast to start.
+      - package: RemoteTVCore
+        product: RemoteTVCore
+
+schemes:
+  RemoteTV:
+    build:
+      targets:
+        RemoteTV: all
+        RemoteTVControls: all
+    run:
+      config: Debug

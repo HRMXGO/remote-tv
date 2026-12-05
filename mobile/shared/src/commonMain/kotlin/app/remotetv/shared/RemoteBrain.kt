@@ -1,0 +1,392 @@
+package app.remotetv.shared
+
+import app.remotetv.shared.ai.LocalPlanner
+import app.remotetv.shared.core.Catalog
+import app.remotetv.shared.core.ChannelRouter
+import app.remotetv.shared.core.Coordinator
+import app.remotetv.shared.core.CoreConfig
+import app.remotetv.shared.core.ExecutorPort
+import app.remotetv.shared.core.InputCfg
+import app.remotetv.shared.core.KeyboardManager
+import app.remotetv.shared.core.Keys
+import app.remotetv.shared.core.NlPlanner
+import app.remotetv.shared.core.PlanOutput
+import app.remotetv.shared.core.PowerSequencer
+import app.remotetv.shared.core.ProfileCfg
+import app.remotetv.shared.core.StateStore
+import app.remotetv.shared.core.TOOLS
+import app.remotetv.shared.core.TvDriver
+import app.remotetv.shared.core.WakeCfg
+import app.remotetv.shared.exec.ExecutorClient
+import app.remotetv.shared.exec.TcpTransport
+import app.remotetv.shared.tv.SamsungTv
+import app.remotetv.shared.tv.TvConfig
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+
+/**
+ * The phone brain (addendum 01): Samsung driver + gadget executor client + router, power
+ * sequencer, keyboard, coordinator (Tier 0/1/2) + on-device model chain. See docs/impl2/SHARED_API.md.
+ *
+ * All brain work runs on one serial dispatcher (the Python brain is single-threaded asyncio),
+ * so public methods are safe to call from any thread. Callbacks/flows emit on that dispatcher:
+ * hop to the main thread in the UI.
+ */
+@OptIn(ExperimentalCoroutinesApi::class)
+class RemoteBrain(
+    config: BrainConfig,
+    private val store: KeyValueStore,
+    models: List<LocalModel> = emptyList(),
+    /** Test/advanced hooks: inject a driver or executor instead of building them from [config]. */
+    driver: TvDriver? = null,
+    executor: ExecutorPort? = null,
+) {
+    constructor(config: BrainConfig, store: KeyValueStore, models: List<LocalModel>) :
+        this(config, store, models, null, null)
+
+    private val serial = Dispatchers.Default.limitedParallelism(1)
+    private val scope = CoroutineScope(SupervisorJob() + serial)
+    var config: BrainConfig = config
+        private set
+
+    private val injectedDriver = driver
+    private val injectedExecutor = executor
+    private var driver: TvDriver = driver ?: buildDriver(config)
+    private var executor: ExecutorPort? = executor ?: buildExecutor(config)
+    private var gadgetTransport: TcpTransport? = null
+
+    private val coreCfg get() = coreConfig(config)
+    private val stateStore = StateStore("tv_01", config.audioOutput)
+    private val catalog = Catalog(coreCfg)
+    private val router = ChannelRouter(coreCfg, this.driver, stateStore, catalog, this.executor, emptyMap())
+    private val kbd = KeyboardManager(router)
+    private val planner = LocalPlanner(models, deadlineMs = config.planDeadlineMs,
+        inputs = config.inputs.map { it.port }.ifEmpty { null })
+    private val modelNames = models.map { it.name }
+
+    private val _state = MutableStateFlow(TvSnapshot())
+    val state: StateFlow<TvSnapshot> = _state.asStateFlow()
+    private val _outcomes = MutableSharedFlow<Outcome>(extraBufferCapacity = 64)
+    val outcomes: SharedFlow<Outcome> = _outcomes.asSharedFlow()
+    private val _prompts = MutableSharedFlow<BrainPrompt>(extraBufferCapacity = 16)
+    val prompts: SharedFlow<BrainPrompt> = _prompts.asSharedFlow()
+    private val _caps = MutableStateFlow(BrainCaps())
+    val capabilities: StateFlow<BrainCaps> = _caps.asStateFlow()
+
+    private val coordinator = Coordinator(router, kbd, stateStore, catalog, plannerAdapter(), scope,
+        emitOutcome = { _outcomes.tryEmit(it) }, emitPrompt = { _prompts.tryEmit(it) })
+
+    private var gadgetLink = if (executor != null || config.gadgetHost != null) LinkState.CONNECTING else LinkState.ABSENT
+    private var pollJob: Job? = null
+    private var warmJob: Job? = null
+    private var started = false
+
+    init {
+        PowerSequencer(router).also { router.power = it }
+        router.text = kbd
+        stateStore.onChange { publishState() }
+        publishState()
+        publishCaps()
+    }
+
+    // ---- lifecycle ----------------------------------------------------------------------
+    /** Connect the TV (may show Allow on a first run) and the gadget in the background. */
+    @Throws(Exception::class)
+    suspend fun start() = withContext(serial) {
+        if (started) return@withContext
+        started = true
+        warmJob = scope.launch { warm() }
+        scope.launch { connectGadget() }
+        pollJob = scope.launch {
+            while (isActive) {
+                delay(config.statePollMs)
+                if (config.tvHost != null || injectedDriver != null) refreshState()
+            }
+        }
+    }
+
+    @Throws(Exception::class)
+    suspend fun stop() {
+        withContext(serial) {
+            pollJob?.cancel(); warmJob?.cancel()
+            started = false
+            runCatching { withTimeout(3000) { driver.close() } }
+            runCatching { withTimeout(3000) { executor?.close() } }
+        }
+        scope.cancel()
+    }
+
+    private suspend fun warm() {
+        if (config.tvHost == null && injectedDriver == null) return
+        var first = true
+        while (true) {
+            val ok = connectTv(35_000)
+            if (first || ok) { catalog.refresh(driver); refreshState(); publishCaps() }
+            first = false
+            if (ok || driver.paired) return
+            if (driver.connectionState !in setOf("unreachable", "idle", "closed")) return  // refused / missed prompt
+            delay(10_000)
+        }
+    }
+
+    private suspend fun connectTv(timeoutMs: Long): Boolean {
+        val ok = try { withTimeout(timeoutMs) { driver.connect() }; true } catch (e: kotlinx.coroutines.CancellationException) {
+            if (e is kotlinx.coroutines.TimeoutCancellationException) false else throw e
+        } catch (e: Exception) { false }
+        stateStore.channels["samsung_ws"] = driver.connectionState
+        publishState()
+        return ok
+    }
+
+    private suspend fun refreshState() {
+        val st = try { withTimeout(3000) { driver.getState() } } catch (e: kotlinx.coroutines.CancellationException) {
+            if (e is kotlinx.coroutines.TimeoutCancellationException) TVState() else throw e
+        } catch (e: Exception) { TVState() }
+        stateStore.applyTvState(st)
+        stateStore.channels["samsung_ws"] = driver.connectionState
+        publishState()
+    }
+
+    private suspend fun connectGadget(): Boolean {
+        val ex = executor ?: run { gadgetLink = LinkState.ABSENT; publishState(); publishCaps(); return false }
+        gadgetLink = LinkState.CONNECTING; publishState()
+        val caps = runCatching { withTimeout(5000) { ex.capabilities() } }.getOrDefault(emptyMap())
+        router.caps = caps
+        val any = caps.values.any { it }
+        gadgetLink = if (any) LinkState.CONNECTED else LinkState.UNREACHABLE
+        gadgetTransport?.observedPinSha256?.let { pin ->
+            config.gadgetHost?.let { h -> if (store.get("gadget.pin.$h") == null) store.put("gadget.pin.$h", pin) }
+        }
+        publishState(); publishCaps()
+        return any
+    }
+
+    // ---- pairing / configuration ----------------------------------------------------------
+    /** Ask the TV for permission (it shows Allow; ≤ 30 s). */
+    @Throws(Exception::class)
+    suspend fun pairTv(): PairResult = withContext(serial) {
+        if (config.tvHost == null && injectedDriver == null)
+            return@withContext PairResult(false, LinkState.ABSENT, "No TV address configured")
+        val ok = connectTv(35_000)
+        if (ok) { catalog.refresh(driver); refreshState(); publishCaps() }
+        val ls = linkOf(driver.connectionState)
+        PairResult(ok, ls, if (ok) "TV connected" else when (ls) {
+            LinkState.DENIED -> "The TV refused (choose Allow on the TV, or remove the phone from the TV's device list)"
+            LinkState.NEEDS_PAIRING -> "Choose Allow on the TV"
+            else -> "TV not reachable (is it on and on the same Wi-Fi?)"
+        })
+    }
+
+    /** Connect to the gadget at host:port with TLS. pinSha256 = expected SPKI SHA-256 hex
+     *  (from BLE provisioning); null = trust on first use (the observed pin is stored and returned). */
+    @Throws(Exception::class)
+    suspend fun pairGadget(host: String, port: Int, pinSha256: String?): PairResult = withContext(serial) {
+        val pin = pinSha256 ?: store.get("gadget.pin.$host")
+        if (pinSha256 != null) store.put("gadget.pin.$host", pinSha256.lowercase())
+        config = config.copy(gadgetHost = host, gadgetPort = port, gadgetPinSha256 = pin)
+        runCatching { executor?.close() }
+        executor = buildExecutor(config)
+        router.executor = executor
+        val ok = connectGadget()
+        val seen = gadgetTransport?.observedPinSha256
+        PairResult(ok, gadgetLink, if (ok) "Gadget connected" else "Gadget not reachable or its key does not match", seen ?: pin)
+    }
+
+    /** Apply a new configuration (TV address discovered, gadget moved, ...). */
+    fun configure(update: BrainConfig) {
+        scope.launch {
+            val old = config
+            config = update
+            if (injectedDriver == null && (old.tvHost != update.tvHost || old.tvTls != update.tvTls || old.tvWsPort != update.tvWsPort ||
+                    old.tvRestPort != update.tvRestPort || old.tvMac != update.tvMac || old.tvName != update.tvName)) {
+                runCatching { driver.close() }
+                driver = buildDriver(update)
+                router.driver = driver
+                if (started) { warmJob?.cancel(); warmJob = scope.launch { warm() } }
+            }
+            if (injectedExecutor == null && (old.gadgetHost != update.gadgetHost || old.gadgetPort != update.gadgetPort ||
+                    old.gadgetPinSha256 != update.gadgetPinSha256 || old.gadgetTls != update.gadgetTls)) {
+                runCatching { executor?.close() }
+                executor = buildExecutor(update)
+                router.executor = executor
+                router.caps = emptyMap()
+                if (started) connectGadget() else { gadgetLink = if (executor != null) LinkState.CONNECTING else LinkState.ABSENT; publishState() }
+            }
+        }
+    }
+
+    // ---- Tier 0 ---------------------------------------------------------------------------
+    @Throws(Exception::class)
+    suspend fun key(key: String): Outcome = withContext(serial) { coordinator.key(key) }
+    @Throws(Exception::class)
+    suspend fun keyDown(key: String, holdId: String): Outcome = withContext(serial) { coordinator.keyDown(key, holdId) }
+    fun keyHold(holdId: String) { scope.launch { coordinator.keyHold(holdId) } }
+    @Throws(Exception::class)
+    suspend fun keyUp(holdId: String): Outcome = withContext(serial) { coordinator.keyUp(holdId) }
+    @Throws(Exception::class)
+    suspend fun pointer(dx: Int, dy: Int, click: Boolean = false): Outcome = withContext(serial) { coordinator.pointer(dx, dy, click) }
+
+    // ---- tools / text / apps --------------------------------------------------------------
+    @Throws(Exception::class)
+    suspend fun tool(name: String, args: JsonObject = JsonObject(emptyMap())): Outcome = withContext(serial) { coordinator.tool(name, args) }
+
+    @Throws(Exception::class)
+    suspend fun toolJson(name: String, argsJson: String): Outcome {
+        val args = runCatching { Json.parseToJsonElement(argsJson) as JsonObject }.getOrNull()
+            ?: return Outcome("bad", "tool", name, Status.FAILED, null, "args must be a JSON object")
+        return tool(name, args)
+    }
+
+    @Throws(Exception::class)
+    suspend fun text(text: String, submit: Boolean = false): Outcome = withContext(serial) { coordinator.text(text, submit) }
+
+    @Throws(Exception::class)
+    suspend fun apps(): List<AppInfo> = withContext(serial) {
+        if (!catalog.loaded) catalog.refresh(driver)
+        catalog.apps.toList()
+    }
+
+    // ---- natural language -------------------------------------------------------------------
+    /** Tier 1 -> on-device model chain -> validate -> risk -> dispatch. Suspends while a
+     *  confirmation prompt (emitted on [prompts]) waits for [answer]. */
+    @Throws(Exception::class)
+    suspend fun request(utterance: String): Outcome = withContext(serial) { coordinator.request(utterance) }
+
+    /** Answer a prompt ("Confirm"/"Cancel"/"Yes"/"No"/an option). Returns the request's final outcome. */
+    @Throws(Exception::class)
+    suspend fun answer(promptId: String, option: String): Outcome {
+        // Suspends (without holding the serial dispatcher) until the asking request finishes.
+        return withContext(serial) { coordinator.answer(promptId, option) }
+    }
+
+    fun cancel() { scope.launch { coordinator.cancel() } }
+
+    // ---- observers for Swift ----------------------------------------------------------------
+    fun watchState(onChange: (TvSnapshot) -> Unit): Closeable {
+        val j = scope.launch { state.collect { onChange(it) } }
+        return Closeable { j.cancel() }
+    }
+
+    fun watchOutcomes(onOutcome: (Outcome) -> Unit): Closeable {
+        val j = scope.launch { outcomes.collect { onOutcome(it) } }
+        return Closeable { j.cancel() }
+    }
+
+    fun watchPrompts(onPrompt: (BrainPrompt) -> Unit): Closeable {
+        val j = scope.launch { prompts.collect { onPrompt(it) } }
+        return Closeable { j.cancel() }
+    }
+
+    fun watchCapabilities(onCaps: (BrainCaps) -> Unit): Closeable {
+        val j = scope.launch { capabilities.collect { onCaps(it) } }
+        return Closeable { j.cancel() }
+    }
+
+    // ---- internals ----------------------------------------------------------------------------
+    private fun plannerAdapter(): NlPlanner = object : NlPlanner {
+        override val models: List<String> get() = modelNames
+        override suspend fun plan(text: String, state: TVState, apps: List<AppInfo>): PlanOutput {
+            val r = planner.planDetailed(text, state, apps)
+            return when (r.status) {
+                Status.FAILED, Status.CANCELLED -> PlanOutput(emptyList(), r.status, r.message, r.provider)
+                else -> PlanOutput(r.calls, null, r.message, r.provider)
+            }
+        }
+        override fun remember(text: String, calls: List<ToolCall>) = planner.remember(text, calls)
+        override fun confirm(id: String): List<ToolCall>? = planner.confirm(id)
+        override fun cancel(id: String) = planner.cancel(id)
+    }
+
+    private fun linkOf(cs: String): LinkState = when (cs) {
+        "connected", "degraded" -> LinkState.CONNECTED
+        "connecting" -> LinkState.CONNECTING
+        "needs_pairing", "awaiting_allow", "unauthorized" -> LinkState.NEEDS_PAIRING
+        "denied" -> LinkState.DENIED
+        "unreachable", "down", "cert_mismatch" -> LinkState.UNREACHABLE
+        else -> if (config.tvHost == null && injectedDriver == null) LinkState.ABSENT
+                else if (driver.paired) LinkState.UNREACHABLE else LinkState.NEEDS_PAIRING
+    }
+
+    private fun publishState() {
+        val f = stateStore.f
+        _state.value = TvSnapshot(
+            power = f.getValue("power").value as String?,
+            powerEvidence = f.getValue("power").evidence,
+            volume = f.getValue("volume").value as Int?,
+            muted = f.getValue("mute").value as Boolean?,
+            app = f.getValue("app").value as String?,
+            input = f.getValue("input").value as String?,
+            volumeMode = stateStore.volumeMode,
+            tv = if (config.tvHost == null && injectedDriver == null) LinkState.ABSENT else linkOf(driver.connectionState),
+            gadget = gadgetLink,
+            running = stateStore.running,
+        )
+    }
+
+    private fun publishCaps() {
+        _caps.value = BrainCaps(
+            keys = (Keys.KEYS.keys + setOf("power_on", "power_off")).sorted(),
+            tools = (TOOLS - "ask_user").sorted(),
+            textMethods = kbd.available(),
+            pointer = router.hasCap("mouse"),
+            gadget = router.caps,
+            models = modelNames,
+        )
+    }
+
+    private fun buildDriver(c: BrainConfig): TvDriver {
+        val host = c.tvHost ?: return AbsentTv
+        return SamsungTv(TvConfig(host = host, name = c.tvName, restPort = c.tvRestPort, wsPort = c.tvWsPort,
+            tls = c.tvTls, upnpPort = c.tvUpnpPort, macWired = c.tvMac ?: "", keyIntervalMs = c.keyIntervalMs), store)
+    }
+
+    private fun buildExecutor(c: BrainConfig): ExecutorPort? {
+        val host = c.gadgetHost ?: return null
+        val pin = c.gadgetPinSha256 ?: store.get("gadget.pin.$host")
+        return ExecutorClient({ TcpTransport(host, c.gadgetPort, c.gadgetTls, pin).also { gadgetTransport = it } })
+    }
+
+    companion object {
+        fun coreConfig(c: BrainConfig) = CoreConfig(
+            profile = ProfileCfg(audioOutput = c.audioOutput, landing = c.landing, keyIntervalMs = c.keyIntervalMs,
+                wake = WakeCfg(evidenceTimeoutMs = c.wakeTimeoutMs, uiReadyMs = c.uiReadyMs)),
+            inputs = c.inputs.map { InputCfg(port = it.port, label = it.label ?: "") },
+            tvMacs = listOfNotNull(c.tvMac),
+        )
+    }
+}
+
+/** Driver used before a TV address is known: everything fails as "not configured". */
+internal object AbsentTv : TvDriver {
+    override val connectionState: String = "idle"
+    override val paired: Boolean = false
+    private fun no(name: String) = StepResult(ToolCall(name), Status.FAILED, null, "no TV configured", jsonOf("delivered" to false))
+    override suspend fun connect() { throw IllegalStateException("no TV configured") }
+    override suspend fun close() {}
+    override suspend fun sendKey(key: String, press: String) = no("key")
+    override suspend fun launchApp(appId: String) = no("launch_app")
+    override suspend fun listApps(): List<AppInfo> = emptyList()
+    override suspend fun sendText(text: String, submit: Boolean) = no("type_text")
+    override suspend fun getVolume(): Int? = null
+    override suspend fun setVolume(level: Int) = no("set_volume")
+    override suspend fun getState() = TVState()
+    override suspend fun wakeOnLan() = no("power")
+}

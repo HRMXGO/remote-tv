@@ -108,3 +108,7 @@ Message running agents with `orca orchestration send --to <terminal handle> --bo
 - [x] AI switched to Inkling-2-Mini (owner: no Anthropic keys). vLLM via `scripts/serve_inkling.sh`
       on the GPU server and DGX Spark over Tailscale; private `hub/config.toml` (gitignored) has their
       Tailscale IPs. Coordinator has no SSH to those hosts (host key verification failed).
+- [x] Addendum 01 (gadget + phone brain, iOS + Android) on branch `phone-brain-gadget` (`3bbbae4`).
+- [ ] Build brief 2 lanes (Opus 5.5): shared-core `term_015c413c…`, android `term_a62d88bc…`,
+      ios `term_2bb0a055…`, dongle `term_45ebcf8a…`. When all `docs/impl2/REPORT_*.md` exist:
+      verify builds/tests, commit, push branch with HRMXGO token, PR + merge per owner's flow.

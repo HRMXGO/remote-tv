@@ -1,0 +1,6 @@
+RemoteTV.xcodeproj/
+*.xcworkspace/
+xcuserdata/
+DerivedData/
+RemoteTVCore/.build/
+RemoteTVCore/.swiftpm/
