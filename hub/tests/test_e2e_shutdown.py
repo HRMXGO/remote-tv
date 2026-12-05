@@ -43,3 +43,39 @@ async def test_ctrl_c_with_open_session_stops_promptly():
             assert msg.type == aiohttp.WSMsgType.CLOSE and msg.data == aiohttp.WSCloseCode.GOING_AWAY, msg
         out = st.log_text("hub")
         assert rc == 0 and "stopping" in out and "did not finish" not in out, (rc, took, out[-3000:])
+
+
+STUBBORN = """
+import asyncio, sys
+sys.path.insert(0, {root!r})
+from remotetv.__main__ import exit_watchdog
+
+async def stubborn():                       # swallows cancellation: asyncio.run() would wait forever
+    while True:
+        try:
+            await asyncio.sleep(3600)
+        except asyncio.CancelledError:
+            pass
+
+async def amain():
+    asyncio.get_running_loop().create_task(stubborn())
+    await asyncio.sleep(0)
+    exit_watchdog(0.5)
+
+asyncio.run(amain())
+"""
+
+
+async def test_exit_watchdog_ends_a_shutdown_stuck_on_a_stubborn_task():
+    import sys
+    from pathlib import Path
+    root = str(Path(__file__).resolve().parents[1])
+    proc = await asyncio.create_subprocess_exec(
+        sys.executable, "-c", STUBBORN.format(root=root),
+        stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT)
+    try:
+        out, _ = await asyncio.wait_for(proc.communicate(), 10)
+    except asyncio.TimeoutError:
+        proc.kill()
+        pytest.fail("process stuck in asyncio.run() teardown was not ended by the watchdog")
+    assert proc.returncode == 1 and b"exiting now" in out, out

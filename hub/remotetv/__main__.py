@@ -4,8 +4,10 @@ from __future__ import annotations
 import argparse
 import asyncio
 import logging
+import os
 import signal
 import sys
+import threading
 from typing import Awaitable
 
 from aiohttp import web
@@ -17,6 +19,19 @@ from .core.hub import Hub
 
 HTTP_GRACE_S = 2.0     # at shutdown, in-flight HTTP requests get this long to finish, then are cancelled
 STOP_STEP_S = 5.0      # each shutdown step (web server, hub); a stuck one is abandoned, not waited on
+EXIT_DEADLINE_S = 15.0  # after Ctrl-C the process exits by then, whatever is still running
+
+
+def exit_watchdog(deadline_s: float = EXIT_DEADLINE_S) -> threading.Timer:
+    """Last resort once stopping: asyncio.run() still cancels and awaits every leftover task, and a
+    task that swallows cancellation would hang the exit forever. A daemon timer ends the process."""
+    def force() -> None:
+        print(f"  shutdown still running after {deadline_s:g} s; exiting now", flush=True)
+        os._exit(1)
+    t = threading.Timer(deadline_s, force)
+    t.daemon = True
+    t.start()
+    return t
 
 
 async def bounded(what: str, step: Awaitable[None], timeout: float = STOP_STEP_S) -> None:
@@ -108,6 +123,7 @@ async def amain(args: argparse.Namespace) -> None:
             pass
     await stop.wait()
     print("stopping…", flush=True)
+    exit_watchdog()
     await bounded("web server", runner.cleanup())     # closes open sessions (HubServer.close_sessions)
     await bounded("hub", hub.stop())
 
