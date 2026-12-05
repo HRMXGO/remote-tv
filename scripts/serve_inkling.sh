@@ -31,7 +31,8 @@ echo "Serving $MODEL_DIR as 'inkling-2-mini' on http://$HOST:$PORT/v1"
 if [ "${RTV_SERVE:-docker}" = venv ]; then
   exec vllm serve "$MODEL_DIR" --host "$HOST" --port "$PORT" "${ARGS[@]}"
 else
-  exec docker run --rm --gpus all --ipc=host \
+  # fixed name: deploy/spark/rtv-ai-manager.py stops the model with `docker stop`
+  exec docker run --rm --name "${RTV_CONTAINER:-rtv-inkling}" --gpus all --ipc=host \
     -p "$HOST:$PORT:8000" \
     -v "$MODEL_DIR:/model:ro" \
     vllm/vllm-openai:nightly /model --port 8000 "${ARGS[@]}"
