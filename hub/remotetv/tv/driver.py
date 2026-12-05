@@ -305,6 +305,7 @@ class SamsungTVDriver:
             self._apps_cache = apps
         return list(apps)
 
+    STATE_APP_CHECK_S = 2.0      # get_state's app check; the state poll allows 4 s in all
     PROBE_ATTEMPTS = 2           # per candidate id, on a dropped or timed-out request
     PROBE_GIVE_UP_AFTER = 3      # consecutive unanswered ids: the TV went away, stop probing
 
@@ -554,7 +555,13 @@ class SamsungTVDriver:
             if muted is not None:
                 st.muted, st.evidence["muted"] = muted, "strong"
         if st.power == "on" and self._last_launched:
-            s = await self.app_status(self._last_launched)
+            # App status is slow on some sets (~1.5 s, longer when queued behind a catalog probe):
+            # bound it so a slow answer leaves only the app unknown, not the whole state poll.
+            try:
+                s = await asyncio.wait_for(self.app_status(self._last_launched),
+                                           timeout=self.STATE_APP_CHECK_S)
+            except asyncio.TimeoutError:
+                s = None
             if s and s.get("visible") is True:
                 st.app, st.evidence["app"] = self._last_launched, "strong"
         return st

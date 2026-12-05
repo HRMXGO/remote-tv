@@ -142,7 +142,7 @@ class StatePoller:
 
     async def refresh(self) -> None:
         try:
-            st = await asyncio.wait_for(self.driver.get_state(), timeout=3.0)
+            st = await asyncio.wait_for(self.driver.get_state(), timeout=4.0)
         except Exception as e:  # unreachable is weak evidence only; keep power unknown
             log.debug("state poll failed: %s", e)
             st = TVState()

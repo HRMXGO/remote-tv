@@ -177,6 +177,18 @@ async def test_catalog_probe_retries_then_gives_up_without_caching(monkeypatch):
         assert len(again) > len(apps) and drv._apps_cache is not None
 
 
+async def test_slow_app_status_leaves_only_the_app_unknown(monkeypatch):
+    async with sim_and_driver() as (sim, drv):
+        assert (await drv.launch_app(YT)).status == Status.VERIFIED
+        monkeypatch.setattr(drv, "STATE_APP_CHECK_S", 0.05)
+
+        async def stuck(app_id):
+            await asyncio.sleep(1)
+        monkeypatch.setattr(drv, "app_status", stuck)
+        st = await asyncio.wait_for(drv.get_state(), timeout=0.5)
+        assert st.power == "on" and st.app is None
+
+
 def _no_sleep(orig):
     async def fast(t, *a, **k):
         return await orig(0, *a, **k)
