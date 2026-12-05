@@ -1,0 +1,168 @@
+# Remote TV hub configuration (plan 10.2). Copy to config.toml and edit.
+#   cd hub && cp config.example.toml config.toml
+#   .venv/bin/python -m remotetv --config config.toml
+# No TV handy?  add --fake-tv  (or run scripts/dev_up.sh for the full simulator demo)
+# Plain HTTP for desktop development?  add --no-tls  (voice needs HTTPS on the phone)
+# Secrets never go in this file: API keys come from environment variables.
+
+[hub]
+name = "Living room hub"
+data_dir = "./data"          # identity, TLS cert, paired phones, TV token (secrets/); relative to this file
+state_poll_s = 5.0           # UPnP/REST poll interval while a phone is connected (6.2)
+
+[server]
+bind = "0.0.0.0"
+port = 8443
+tls = true                   # self-signed cert generated on first start into data_dir/tls
+web_root = "../web"          # phone web app served at /
+allowed_hosts = []           # extra Host names accepted besides the hub's IPs, <hub-id>.local, localhost
+host_check = true
+
+# ---------------------------------------------------------------------------------------------
+# The TV. Find the IP and both MAC addresses on the TV: Settings > General > Network >
+# Network Status > IP Settings (MAC: Settings > Support > About This TV). Give the TV a fixed
+# address (DHCP reservation) in your router so the IP never changes.
+[tv]
+driver = "auto"              # "auto" = real Samsung driver; "fake" = in-memory stand-in (same as --fake-tv)
+host = "192.168.1.50"        # <-- your TV's IP address
+mac_wired = ""               # <-- e.g. "A0:B1:C2:D3:E4:F5" (Ethernet MAC; for Wake-on-LAN)
+mac_wireless = ""            # <-- e.g. "A0:B1:C2:D3:E4:F6" (Wi-Fi MAC; differs from the wired one)
+client_name = "RemoteTV Hub" # name shown in the TV's Allow prompt; keep it stable (the token is bound to it)
+wol_host = "255.255.255.255" # or your subnet broadcast, e.g. "192.168.1.255", if power-on fails
+key_interval_ms = 150        # pause between network keys
+audio_output = "tv_speakers" # tv_speakers | audio_system | other | unknown (soundbar: "audio_system")
+pin_policy = "warn"          # TV certificate pin: warn | enforce
+text_submit = "input_end"    # how typed text is submitted: input_end | enter
+evidence_strong = []         # e.g. ["rest_power_field"] once the morning tests prove it
+# token_file defaults to <data_dir>/secrets/tv_tokens.json
+# text_method = "network_text"   # force a text method: network_text | hid_typing
+#
+# Simulator instead of a real TV (scripts/dev_up.sh does this for you):
+#   host = "127.0.0.1"
+#   port_base = 18000            # REST 18001, WSS 18002, UPnP 18197, WoL 18009 + the sim's MACs
+
+# ---------------------------------------------------------------------------------------------
+# Executor = the Raspberry Pi's HDMI-CEC / USB keyboard / IR helper. Off on a Mac with a real TV.
+[executor]
+client = "none"                     # "none" = off (network only); "auto" = connect to the socket below
+socket = "/run/rtv/executor.sock"   # Pi (deploy/pi/install.sh); Mac mock: "/tmp/rtv-executor.sock"
+
+# ---------------------------------------------------------------------------------------------
+# AI (Tier 2) for sentences the built-in fast path doesn't understand. Tier 1 ("volume 20",
+# "open netflix", "mute", "hdmi 2", ...) always works without any AI.
+[ai]
+planner = "auto"             # "auto" = on; "none" = Tier 1 only
+policy = "local_only"        # cloud_first | local_first | local_only | ordered
+deadline_s = 8.0
+
+# Default: Inkling-2-Mini on your own GPU machines over Tailscale, tried in this order.
+# Start the model on each machine with:  scripts/serve_inkling.sh /path/to/Inkling-2-Mini
+# Replace the hostnames with your machines' Tailscale names or 100.x addresses.
+# reasoning_effort = "none" turns the model's thinking off, which keeps voice commands fast.
+[[ai.providers]]
+name = "gpu-server"
+kind = "openai_compat"
+base_url = "http://GPU-SERVER-TAILSCALE-NAME:8000/v1"
+model = "inkling-2-mini"
+tool_choice = "auto"
+extra_body = { chat_template_kwargs = { reasoning_effort = "none" } }
+local = true
+timeout_s = 4
+
+[[ai.providers]]
+name = "dgx-spark"
+kind = "openai_compat"
+base_url = "http://DGX-SPARK-TAILSCALE-NAME:8000/v1"
+model = "inkling-2-mini"
+tool_choice = "auto"
+extra_body = { chat_template_kwargs = { reasoning_effort = "none" } }
+local = true
+timeout_s = 4
+
+# Optional: this Mac through Ollama (`ollama serve`, then `ollama pull inkling-2-mini`).
+# [[ai.providers]]
+# name = "mac-ollama"
+# kind = "openai_compat"
+# base_url = "http://127.0.0.1:11434/v1"
+# model = "inkling-2-mini"
+# tool_choice = "auto"
+# local = true
+# timeout_s = 4
+
+# Optional cloud (Anthropic). Needs policy = "local_first" or "ordered" and:
+#   export ANTHROPIC_API_KEY=sk-ant-...
+# [[ai.providers]]
+# name = "haiku"
+# kind = "anthropic"
+# model = "claude-haiku-5-5"
+# api_key_env = "ANTHROPIC_API_KEY"
+# timeout_s = 6
+
+# Option 2: local model on your network (any OpenAI-compatible server: Ollama, LM Studio,
+# vLLM, llama.cpp). Uncomment, set base_url/model. With both providers, policy decides the order;
+# policy = "local_only" never uses the cloud.
+# [[ai.providers]]
+# name = "lan-llm"
+# kind = "openai_compat"
+# base_url = "http://127.0.0.1:11434/v1"   # Ollama; LM Studio: http://<pc-ip>:1234/v1
+# model = "qwen3:8b"
+# tool_choice = "auto"                     # "omit" if Ollama rejects it; "required" on vLLM
+# extra_body = { chat_template_kwargs = { enable_thinking = false } }
+# api_key_env = "LOCAL_LLM_KEY"            # only if the server needs a key (HTTPS or same machine)
+
+# Option 3: no model (offline demo): answers a fixed set of phrases, asks otherwise.
+# [[ai.providers]]
+# name = "offline"
+# kind = "mock"
+
+# ---------------------------------------------------------------------------------------------
+[profile]
+audio_output = "tv_speakers"      # tv_speakers | cec_audio | other | unknown  (decides what "volume 20" means)
+landing = "leave"                 # after power-on: leave | home | last_app | app:<app id>
+key_interval_ms = 150             # pacer between network keys (measure in S1)
+hold_repeat_ms = 200              # press-and-hold repeat interval
+cec_ivo_input_effect = "unknown"  # none | switches_to_hub | unknown (6.6; only with an executor)
+ir_enabled = false
+ir_discrete_on = "untested"       # proven | untested
+play_pause_mode = "alternate"     # alternate (KEY_PLAY/KEY_PAUSE by last sent) | play_key
+
+[profile.wake]
+evidence_timeout_ms = 10000
+ws_wait_ms = 10000
+ui_ready_ms = 5000
+poll_ms = 500
+
+# Inputs: what is plugged into each HDMI port. mechanism: key (KEY_HDMIn, 6.8 candidate 1),
+# source_list (open the source list and tell the user), untested (= key until Phase 0 proves one).
+[[inputs]]
+port = "HDMI1"
+label = "PlayStation"
+aliases = ["ps5", "playstation 5", "console"]
+mechanism = "untested"
+
+[[inputs]]
+port = "HDMI2"
+label = "Xbox"
+aliases = ["xbox", "x box"]
+mechanism = "untested"
+
+# Extra apps / aliases (merged with the TV's own list). IDs are community-reported [U].
+[[apps]]
+name = "YouTube"
+id = "111299001912"
+aliases = ["you tube", "yt"]
+
+[[apps]]
+name = "Netflix"
+id = "3201907018807"
+aliases = ["net flix"]
+
+[[apps]]
+name = "Prime Video"
+id = "3201910019365"
+aliases = ["amazon", "amazon prime", "prime"]
+
+[[apps]]
+name = "Disney+"
+id = "3201901017640"
+aliases = ["disney", "disney plus"]
