@@ -207,6 +207,23 @@ async def test_launch_falls_back_to_websocket_when_rest_errors(monkeypatch):
         assert any(e["kind"] == "launch" and e["channel"] == "ws" for e in sim.log)
 
 
+async def test_rest_launch_gets_its_own_timeout(monkeypatch):
+    # A 2020 TU7000 answers POST applications/<id> only after ~4.3 s. With rest_timeout_s (2 s) the
+    # launch timed out, then went out again over the WebSocket.
+    async with sim_and_driver() as (sim, drv):
+        seen = []
+        orig = drv.rest._req
+
+        async def spy(method, path, timeout=None):
+            seen.append((method, path, timeout))
+            return await orig(method, path, timeout)
+        monkeypatch.setattr(drv.rest, "_req", spy)
+        r = await drv.launch_app(YT)
+        assert drv.cfg.launch_timeout_s == 6.0 > drv.cfg.rest_timeout_s
+        assert ("POST", f"applications/{YT}", drv.cfg.launch_timeout_s) in seen
+        assert r.channel == "samsung_rest" and r.status == Status.VERIFIED
+
+
 async def test_text_entry_network_text():
     async with sim_and_driver() as (sim, drv):
         imes = []

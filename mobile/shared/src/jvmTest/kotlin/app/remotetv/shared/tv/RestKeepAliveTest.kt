@@ -7,6 +7,7 @@ import kotlin.concurrent.thread
 import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 
 /**
  * The real 2020 Samsung (UN65TU700DFXZA) answers REST :8001 with HTTP/1.1 and no `Connection` header,
@@ -17,6 +18,8 @@ import kotlin.test.assertEquals
 class RestKeepAliveTest {
     private val server = ServerSocket(0)
     private val served = AtomicInteger()
+    /** How long the server waits before answering a POST (the real TV: ~4.3 s for a launch). */
+    @Volatile private var postDelayMs = 0L
     private val http = createTvHttpClient { _, _ -> }
 
     init {
@@ -34,6 +37,7 @@ class RestKeepAliveTest {
                         if (line.lowercase().startsWith("content-length:")) length = line.substringAfter(':').trim().toInt()
                     }
                     repeat(length) { input.read() }
+                    if (method == "POST" && postDelayMs > 0) Thread.sleep(postDelayMs)
                     val body = if (method == "GET") """{"device":{"PowerState":"on","name":"[TV] Test"}}""" else "{}"
                     val bytes = body.toByteArray()
                     // No "Connection: close", and the socket closes right after the response (the TV's behavior).
@@ -66,5 +70,17 @@ class RestKeepAliveTest {
         }
         rest.launch("111299001912")       // POST on the same client: must reach the TV, not fail on a dead socket
         assertEquals(7, served.get())
+    }
+
+    @Test
+    fun launchWaitsLongerThanOtherRestCalls() = runBlocking {
+        assertEquals(6000, TvConfig(host = "x").launchTimeoutMs)
+        // Scaled down: other REST calls give up after 300 ms, a launch after 1.5 s; the TV answers in 700 ms.
+        postDelayMs = 700
+        val rest = TvRest(cfg.copy(restTimeoutMs = 300, launchTimeoutMs = 1500)) { http }
+        rest.launch("111299001912")       // used to throw TvUnreachable ("timeout") and fall back to the WebSocket
+        val tooShort = TvRest(cfg.copy(restTimeoutMs = 300, launchTimeoutMs = 300)) { http }
+        assertFailsWith<TvUnreachable> { tooShort.launch("111299001912") }
+        Unit
     }
 }

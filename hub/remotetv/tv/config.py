@@ -37,6 +37,9 @@ class SamsungConfig:
     sleep_poll_s: float = 10.0         # REST poll while the TV seems asleep
     auto_reconnect: bool = True
     launch_verify_s: float = 3.0
+    # POST applications/<id> answers only once the app has started (2020 TU7000: ~4.3 s). With
+    # rest_timeout_s it timed out and the app was launched again over the WebSocket.
+    launch_timeout_s: float = 6.0
     launch_action_type: str = "DEEP_LINK"   # WS fallback launch: DEEP_LINK | NATIVE_LAUNCH
     installed_apps_timeout_s: float = 2.0
     # GET applications/<id> is slow and serialized on some sets (2020 TU7000: ~1.5 s each,

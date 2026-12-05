@@ -80,7 +80,11 @@ class RemoteBrain(
 
     private val coreCfg get() = coreConfig(config)
     private val stateStore = StateStore("tv_01", config.audioOutput)
-    private val catalog = Catalog(coreCfg, scope)
+    // Seeded with the last app list for this TV (or the usual apps), so "open youtube" resolves in
+    // Tier 1 while a slow TV is still listing its apps (2020 TU7000: ~25 s after each start).
+    private val catalog = Catalog(coreCfg, scope, onLoaded = { apps ->
+        appsKey()?.let { store.put(it, Catalog.encodeApps(apps)) }
+    }).apply { seed(Catalog.decodeApps(appsKey()?.let { store.get(it) }) ?: Catalog.DEFAULT_APPS) }
     private val router = ChannelRouter(coreCfg, this.driver, stateStore, catalog, this.executor, emptyMap())
     private val kbd = KeyboardManager(router)
     // Power mode (BrainConfig.powerModelUrl) goes first, then the on-device models.
@@ -121,6 +125,8 @@ class RemoteBrain(
         publishState()
         publishCaps()
     }
+
+    private fun appsKey(): String? = config.tvHost?.let { "catalog.apps.$it" }
 
     // ---- lifecycle ----------------------------------------------------------------------
     /** Connect the TV (may show Allow on a first run) and the gadget in the background. */

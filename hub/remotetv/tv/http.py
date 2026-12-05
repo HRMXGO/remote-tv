@@ -67,7 +67,7 @@ class RestClient:
         return data if isinstance(data, dict) else {}
 
     async def launch(self, app_id: str) -> None:
-        await self._req("POST", f"applications/{app_id}")
+        await self._req("POST", f"applications/{app_id}", self.cfg.launch_timeout_s)
 
     async def close_app(self, app_id: str) -> None:
         await self._req("DELETE", f"applications/{app_id}")

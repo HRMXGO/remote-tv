@@ -29,6 +29,9 @@ data class TvConfig(
     val sleepPollMs: Long = 10_000,
     val autoReconnect: Boolean = true,
     val launchVerifyMs: Long = 3000,
+    // POST applications/<id> answers only once the app has started (2020 TU7000: ~4.3 s). With
+    // restTimeoutMs it timed out and the app was launched again over the WebSocket.
+    val launchTimeoutMs: Long = 6000,
     val launchActionType: String = "DEEP_LINK",
     val installedAppsTimeoutMs: Long = 2000,
     // GET applications/<id> is slow and serialized on some sets (2020 TU7000: ~1.5 s each,

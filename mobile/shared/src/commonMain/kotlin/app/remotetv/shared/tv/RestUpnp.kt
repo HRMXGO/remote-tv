@@ -65,7 +65,7 @@ class TvRest(private val cfg: TvConfig, private val http: () -> HttpClient) {
         if (e.status == 404) null else throw e
     }
 
-    suspend fun launch(appId: String) { req(HttpMethod.Post, "applications/$appId") }
+    suspend fun launch(appId: String) { req(HttpMethod.Post, "applications/$appId", cfg.launchTimeoutMs) }
     suspend fun closeApp(appId: String) { req(HttpMethod.Delete, "applications/$appId") }
 }
 
