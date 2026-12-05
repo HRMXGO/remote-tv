@@ -1,0 +1,4 @@
+# Remote TV device access (plan 5.3). /dev/hidg* are recreated on every gadget rebind.
+KERNEL=="hidg*", GROUP="rtv-hid", MODE="0660"
+KERNEL=="cec[0-9]*", GROUP="video", MODE="0660"
+KERNEL=="lirc[0-9]*", GROUP="video", MODE="0660"

@@ -1,0 +1,31 @@
+[Unit]
+Description=Remote TV executor (USB HID, HDMI-CEC, IR)
+After=rtv-gadgetd.service systemd-tmpfiles-setup.service
+Wants=rtv-gadgetd.service
+
+[Service]
+User=rtv-exec
+Group=rtv-exec
+SupplementaryGroups=rtv-hid video tty rtv-ipc
+EnvironmentFile=-/etc/default/rtv
+WorkingDirectory=/opt/remotetv/hub
+ExecStart=/opt/remotetv/hub/.venv/bin/python -m remotetv_exec --backend linux \
+    --socket /run/rtv/executor.sock --group rtv-ipc $RTV_EXEC_ARGS
+Restart=always
+RestartSec=1
+# No network on the Pi: the brain sends WoL (5.3, 5.8)
+IPAddressDeny=any
+RestrictAddressFamilies=AF_UNIX
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+ReadWritePaths=/run/rtv
+DevicePolicy=closed
+DeviceAllow=char-hidg rw
+DeviceAllow=char-cec rw
+DeviceAllow=char-lirc rw
+DeviceAllow=/dev/tty1 rw
+
+[Install]
+WantedBy=multi-user.target

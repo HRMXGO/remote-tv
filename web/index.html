@@ -1,0 +1,241 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Remote TV">
+<meta name="theme-color" content="#0e1116">
+<meta name="format-detection" content="telephone=no">
+<title>Remote TV</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icons/icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+<link rel="stylesheet" href="css/app.css">
+</head>
+<body>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <defs>
+    <symbol id="i-power" viewBox="0 0 24 24"><path d="M12 3v9" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/><path d="M6.3 6.8a8 8 0 1 0 11.4 0" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/></symbol>
+    <symbol id="i-mute" viewBox="0 0 24 24"><path d="M4 9h4l5-4v14l-5-4H4z" fill="currentColor"/><path d="M16 9l5 6M21 9l-5 6" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></symbol>
+    <symbol id="i-vol" viewBox="0 0 24 24"><path d="M4 9h4l5-4v14l-5-4H4z" fill="currentColor"/><path d="M16.5 8.5a5 5 0 0 1 0 7M19 6a8.5 8.5 0 0 1 0 12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></symbol>
+    <symbol id="i-home" viewBox="0 0 24 24"><path d="M3 11l9-7 9 7v9a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z" fill="currentColor"/></symbol>
+    <symbol id="i-back" viewBox="0 0 24 24"><path d="M9 6L3 12l6 6M3.5 12H15a6 6 0 0 1 0 12" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" transform="translate(1 -2)"/></symbol>
+    <symbol id="i-kbd" viewBox="0 0 24 24"><rect x="2" y="6" width="20" height="13" rx="2.5" fill="none" stroke="currentColor" stroke-width="2"/><path d="M6 10h.01M10 10h.01M14 10h.01M18 10h.01M6 14h.01M18 14h.01M9 14.5h6" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/></symbol>
+    <symbol id="i-playpause" viewBox="0 0 24 24"><path d="M3 5l9 7-9 7z" fill="currentColor"/><path d="M15 5v14M20 5v14" stroke="currentColor" stroke-width="2.6"/></symbol>
+    <symbol id="i-mic" viewBox="0 0 24 24"><rect x="8.5" y="2.5" width="7" height="12" rx="3.5" fill="currentColor"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3.5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></symbol>
+    <symbol id="i-send" viewBox="0 0 24 24"><path d="M3 11.5L21 3l-6.5 18-3-7.5z" fill="currentColor"/></symbol>
+    <symbol id="i-gear" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3.2" fill="none" stroke="currentColor" stroke-width="2"/><path d="M12 2.5v3M12 18.5v3M2.5 12h3M18.5 12h3M5.3 5.3l2.1 2.1M16.6 16.6l2.1 2.1M5.3 18.7l2.1-2.1M16.6 7.4l2.1-2.1" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></symbol>
+  </defs>
+</svg>
+
+<!-- ================= Pairing ================= -->
+<main id="pair-screen" class="screen" hidden>
+  <div class="pair-card">
+    <div class="brand"><span class="logo" aria-hidden="true"></span><h1>Remote TV</h1></div>
+    <p class="lead">Pair this phone with your hub.</p>
+    <ol class="steps">
+      <li>On the computer or Pi running the hub, find the <b>pairing code</b> printed in its console (or scan its QR code with the iPhone camera).</li>
+      <li>Type or paste the code below.</li>
+    </ol>
+    <form id="pair-form" autocomplete="off">
+      <label for="pair-code">Pairing code</label>
+      <input id="pair-code" name="code" inputmode="text" autocapitalize="off" autocorrect="off" spellcheck="false" placeholder="e.g. 4F7Q-K2MX-…" required>
+      <label for="pair-name">Name for this phone</label>
+      <input id="pair-name" name="device" autocapitalize="words" placeholder="Living room iPhone" maxlength="40">
+      <button id="pair-submit" class="primary" type="submit">Pair</button>
+      <p id="pair-error" class="error" role="alert" hidden></p>
+    </form>
+    <p class="fine">The hub address is this page's address: <code id="pair-host"></code>. Safari will warn about the hub's self-signed certificate the first time; that is expected on your home network. To stop the warning, <a href="/v1/cert.pem">install the hub certificate</a>, then trust it in Settings › General › About › Certificate Trust Settings.</p>
+  </div>
+</main>
+
+<!-- ================= Remote ================= -->
+<main id="remote-screen" class="screen" hidden>
+  <header class="topbar">
+    <span id="conn-dot" class="dot" title="Connection"></span>
+    <div class="tvstate" id="tvstate" aria-live="polite">
+      <span id="st-power">TV: ?</span><span class="sep">·</span><span id="st-app">—</span><span class="sep">·</span><span id="st-vol">vol ?</span>
+    </div>
+    <button id="btn-settings" class="icon-btn" aria-label="Settings"><svg><use href="#i-gear"/></svg></button>
+  </header>
+
+  <div id="banner" class="banner" hidden>
+    <span id="banner-text"></span>
+    <button id="banner-action" class="link" hidden></button>
+  </div>
+  <button id="kbd-pill" class="pill" hidden>TV keyboard is open: tap to type</button>
+
+  <section id="outcome" class="outcome" aria-live="polite">
+    <button id="outcome-line" class="outcome-line" disabled>
+      <span id="outcome-text" class="outcome-text">Hold the mic and say what you want, or type it below.</span>
+      <span id="outcome-status" class="badge" hidden></span>
+    </button>
+    <div class="outcome-actions">
+      <button id="outcome-retry" class="link" hidden>Didn't work?</button>
+      <button id="outcome-undo" class="link" hidden>Undo</button>
+      <button id="outcome-cancel" class="link" hidden>Cancel</button>
+    </div>
+    <ol id="outcome-steps" class="steps-mini" hidden></ol>
+  </section>
+
+  <section class="quick" aria-label="Quick controls">
+    <button class="qbtn power" id="btn-power" aria-label="Power"><svg><use href="#i-power"/></svg><span>Power</span></button>
+    <button class="qbtn" data-key="home" aria-label="Home"><svg><use href="#i-home"/></svg><span>Home</span></button>
+    <button class="qbtn" data-key="back" aria-label="Back"><svg><use href="#i-back"/></svg><span>Back</span></button>
+    <button class="qbtn" data-key="play_pause" aria-label="Play or pause"><svg><use href="#i-playpause"/></svg><span>Play</span></button>
+    <button class="qbtn" id="btn-kbd" aria-label="Keyboard"><svg><use href="#i-kbd"/></svg><span>Type</span></button>
+  </section>
+
+  <section class="volume" aria-label="Volume">
+    <button class="vbtn" id="btn-mute" aria-label="Mute"><svg><use href="#i-mute"/></svg></button>
+    <button class="vbtn" data-key="volume_down" aria-label="Volume down">−</button>
+    <div class="vol-mid">
+      <input id="vol-slider" type="range" min="0" max="100" step="1" value="0" aria-label="Volume level" hidden>
+      <span id="vol-num" class="vol-num">–</span>
+    </div>
+    <button class="vbtn" data-key="volume_up" aria-label="Volume up">+</button>
+  </section>
+
+  <nav class="tabs" role="tablist">
+    <button role="tab" data-tab="dpad" aria-selected="true">D-pad</button>
+    <button role="tab" data-tab="swipe">Swipe</button>
+    <button role="tab" data-tab="apps">Apps</button>
+    <button role="tab" data-tab="inputs">Inputs</button>
+    <button role="tab" data-tab="media">More</button>
+  </nav>
+
+  <section class="tabpanel" data-panel="dpad">
+    <div class="dpad">
+      <button class="dk up" data-key="up" aria-label="Up">▲</button>
+      <button class="dk left" data-key="left" aria-label="Left">◀</button>
+      <button class="dk ok" data-key="ok" aria-label="OK">OK</button>
+      <button class="dk right" data-key="right" aria-label="Right">▶</button>
+      <button class="dk down" data-key="down" aria-label="Down">▼</button>
+    </div>
+  </section>
+
+  <section class="tabpanel" data-panel="swipe" hidden>
+    <div class="seg" role="radiogroup" aria-label="Pad mode">
+      <button data-padmode="swipe" aria-checked="true" role="radio">Swipe</button>
+      <button data-padmode="pointer" aria-checked="false" role="radio">Pointer</button>
+    </div>
+    <div id="pad" class="pad" aria-label="Swipe pad"><span id="pad-hint">Swipe to move · tap for OK · two-finger tap for Back</span><span id="pad-flash" class="pad-flash"></span></div>
+  </section>
+
+  <section class="tabpanel" data-panel="apps" hidden>
+    <div id="app-grid" class="grid"></div>
+    <button id="apps-refresh" class="link small">Refresh app list</button>
+  </section>
+
+  <section class="tabpanel" data-panel="inputs" hidden>
+    <div id="input-grid" class="grid"></div>
+    <button class="wide" data-key="source">Open source list on TV</button>
+  </section>
+
+  <section class="tabpanel" data-panel="media" hidden>
+    <div class="grid four">
+      <button data-key="rewind">⏪<span>Rew</span></button>
+      <button data-key="play">▶︎<span>Play</span></button>
+      <button data-key="pause">⏸︎<span>Pause</span></button>
+      <button data-key="fast_forward">⏩<span>FF</span></button>
+      <button data-key="stop">⏹︎<span>Stop</span></button>
+      <button data-key="channel_up">CH+<span>Channel</span></button>
+      <button data-key="channel_down">CH−<span>Channel</span></button>
+      <button data-key="info">ⓘ<span>Info</span></button>
+      <button data-key="menu">☰<span>Menu</span></button>
+      <button data-key="exit">✕<span>Exit</span></button>
+      <button data-key="source">⇄<span>Source</span></button>
+      <button data-key="home">⌂<span>Home</span></button>
+    </div>
+    <div class="grid numpad">
+      <button data-key="1">1</button><button data-key="2">2</button><button data-key="3">3</button>
+      <button data-key="4">4</button><button data-key="5">5</button><button data-key="6">6</button>
+      <button data-key="7">7</button><button data-key="8">8</button><button data-key="9">9</button>
+      <span></span><button data-key="0">0</button><span></span>
+    </div>
+  </section>
+
+  <section class="feed-wrap">
+    <h2>Recent</h2>
+    <ol id="feed" class="feed"></ol>
+  </section>
+
+  <footer class="dock">
+    <form id="nl-form" class="nl-form" autocomplete="off">
+      <input id="nl-input" type="text" enterkeyhint="send" placeholder="Type a command: “open Netflix”" autocapitalize="sentences" maxlength="500">
+      <button id="nl-send" class="icon-btn send" type="submit" aria-label="Send"><svg><use href="#i-send"/></svg></button>
+    </form>
+    <button id="talk" class="talk" aria-label="Hold to talk"><svg><use href="#i-mic"/></svg><span id="talk-label">Hold to talk</span></button>
+  </footer>
+</main>
+
+<!-- ================= Sheets ================= -->
+<div id="scrim" class="scrim" hidden></div>
+
+<section id="kbd-sheet" class="sheet" hidden aria-label="Keyboard to TV">
+  <div class="sheet-head">
+    <h2>Type on TV</h2>
+    <button id="kbd-close" class="link">Done</button>
+  </div>
+  <form id="kbd-form" autocomplete="on">
+    <input id="kbd-input" type="text" enterkeyhint="go" autocapitalize="off" autocorrect="off" spellcheck="false" placeholder="Text appears on the TV as you type">
+  </form>
+  <div class="kbd-meta">
+    <div class="seg small" role="radiogroup" aria-label="Typing method">
+      <button data-method="auto" role="radio" aria-checked="true">Auto</button>
+      <button data-method="network_text" role="radio" aria-checked="false">TV keyboard</button>
+      <button data-method="hid_typing" role="radio" aria-checked="false">USB keyboard</button>
+    </div>
+    <span id="kbd-method" class="muted"></span>
+  </div>
+  <div class="kbd-row">
+    <label class="switch"><input id="kbd-secret" type="checkbox"> Hide text (password)</label>
+    <select id="kbd-ctype" aria-label="Field type">
+      <option value="">Text</option><option value="username">User name</option>
+      <option value="email">Email</option><option value="current-password">Password</option>
+      <option value="one-time-code">One-time code</option>
+    </select>
+  </div>
+  <div class="kbd-row">
+    <button id="kbd-clear" class="link" hidden>Clear TV field</button>
+    <span id="kbd-status" class="muted"></span>
+    <button id="kbd-submit" class="primary small">Enter</button>
+  </div>
+</section>
+
+<section id="prompt-sheet" class="sheet" hidden aria-label="Question from the hub">
+  <p id="prompt-text" class="prompt-text"></p>
+  <div id="prompt-options" class="prompt-options"></div>
+  <div class="kbd-row"><span id="prompt-timer" class="muted"></span><button id="prompt-cancel" class="link">Cancel request</button></div>
+</section>
+
+<section id="power-sheet" class="sheet" hidden aria-label="Power">
+  <p class="prompt-text">The TV's power state is unknown. What do you want?</p>
+  <div class="prompt-options">
+    <button data-power="on" class="primary">Turn on</button>
+    <button data-power="off">Turn off</button>
+    <button data-power="cancel" class="link">Cancel</button>
+  </div>
+</section>
+
+<section id="settings-sheet" class="sheet" hidden aria-label="Settings">
+  <div class="sheet-head"><h2>Settings</h2><button id="settings-close" class="link">Done</button></div>
+  <dl id="hub-info" class="info"></dl>
+  <label class="switch"><input id="set-autokbd" type="checkbox"> Open keyboard automatically when the TV asks for text</label>
+  <label class="field">Voice language <input id="set-locale" type="text" placeholder="en-US" maxlength="12"></label>
+  <div class="settings-actions">
+    <button id="doctor" class="wide">Check connection</button>
+    <p id="doctor-out" class="muted"></p>
+    <button id="unpair" class="wide danger">Forget this hub on this phone</button>
+  </div>
+  <p class="fine">Add to Home Screen from Safari's Share menu for a full-screen remote.</p>
+</section>
+
+<div id="toast" class="toast" role="status" hidden></div>
+
+<script type="module" src="js/app.js"></script>
+</body>
+</html>

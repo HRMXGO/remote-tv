@@ -1,0 +1,17 @@
+[Unit]
+Description=Remote TV gadget helper (root; fixed verbs only)
+After=rtv-gadget-setup.service systemd-tmpfiles-setup.service
+Wants=rtv-gadget-setup.service
+
+[Service]
+ExecStart=/usr/bin/python3 /usr/local/sbin/rtv-gadgetd
+Restart=always
+RestartSec=2
+IPAddressDeny=any
+RestrictAddressFamilies=AF_UNIX
+NoNewPrivileges=yes
+ProtectHome=yes
+PrivateTmp=yes
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,13 @@
+[Unit]
+Description=Remote TV USB HID gadget definition (configfs)
+After=sys-kernel-config.mount systemd-modules-load.service
+ConditionPathExists=/sys/class/udc
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+EnvironmentFile=-/etc/default/rtv
+ExecStart=/usr/local/sbin/rtv-gadget-setup
+
+[Install]
+WantedBy=multi-user.target

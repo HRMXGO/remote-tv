@@ -1,0 +1,34 @@
+# Paste into the hub's config.toml. Keys are read by remotetv.ai.build_planner(cfg["ai"]).
+[ai]
+policy = "cloud_first"        # cloud_first | local_first | local_only | ordered
+deadline_s = 8.0              # whole Tier 2 planning budget (plan 6.3)
+max_turns = 3                 # initial + one repair (+1 spare)
+# inputs = ["TV", "HDMI1", "HDMI2", "HDMI3", "HDMI4"]
+# app_aliases = { "the kids app" = "YouTube Kids" }
+# paths  = [{ name = "Game mode", risk = "medium", kind = "toggle" }]   # stored paths (teach mode, later)
+# macros = [{ name = "Movie night", risk = "low" }]
+
+# Cloud: Anthropic native API. Key from the environment; never put it in this file.
+[[ai.providers]]
+name = "haiku"
+kind = "anthropic"
+model = "claude-haiku-5-5"    # forced tool_choice any, thinking off, effort low (auto-set per model)
+api_key_env = "ANTHROPIC_API_KEY"
+timeout_s = 6
+
+# Local: any OpenAI-compatible server (vLLM, llama.cpp, Ollama, LM Studio).
+# [[ai.providers]]
+# name = "lan-llm"
+# kind = "openai_compat"
+# base_url = "http://127.0.0.1:11434/v1"   # Ollama; LM Studio = http://127.0.0.1:1234/v1
+# model = "qwen3:8b"
+# tool_choice = "auto"         # "required" on vLLM; "omit" for Ollama if it errors
+# strict = false               # true on vLLM to pin argument schemas
+# sampling = true              # sends temperature=0
+# extra_body = { chat_template_kwargs = { enable_thinking = false } }
+# api_key_env = "LOCAL_LLM_KEY"            # only with TLS or loopback (plaintext guard)
+
+# No model at all (demo / Mac dry run): answers phrases from the eval set, asks otherwise.
+# [[ai.providers]]
+# name = "offline"
+# kind = "mock"
