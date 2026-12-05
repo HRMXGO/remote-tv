@@ -37,6 +37,7 @@ class FakeTV:
         self.keys: list[str] = []
         self.texts: list[tuple[str, bool]] = []
         self.launches: list[str] = []
+        self.meta_tags: list[str | None] = []   # launch_app deep links, in order
         self.wol_count = 0
         self.fail_keys = False            # simulate socket down (provable non-delivery)
         self.key_delay_s = 0.0
@@ -76,8 +77,9 @@ class FakeTV:
             self.app = None
         return self._ok("samsung_ws", call)
 
-    async def launch_app(self, app_id: str) -> StepResult:
+    async def launch_app(self, app_id: str, meta_tag: str | None = None) -> StepResult:
         call = ToolCall("launch_app", {"app": app_id})
+        self.meta_tags.append(meta_tag)
         if self.power != "on":
             return StepResult(call, Status.FAILED, "samsung_rest", "TV not reachable")
         if app_id not in {a.app_id for a in self.apps}:

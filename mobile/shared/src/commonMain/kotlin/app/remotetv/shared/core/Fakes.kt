@@ -60,8 +60,12 @@ class FakeTv(
         return ok("samsung_ws", call)
     }
 
-    override suspend fun launchApp(appId: String): StepResult {
+    /** The metaTag of each launchApp, in order (null = a plain launch). */
+    val metaTags = mutableListOf<String?>()
+
+    override suspend fun launchApp(appId: String, metaTag: String?): StepResult {
         val call = ToolCall("launch_app", jsonOf("app" to appId))
+        metaTags += metaTag
         if (power != "on") return StepResult(call, Status.FAILED, "samsung_rest", "TV not reachable")
         if (apps.none { it.appId == appId }) return StepResult(call, Status.FAILED, "samsung_rest", "404 unknown app")
         app = appId

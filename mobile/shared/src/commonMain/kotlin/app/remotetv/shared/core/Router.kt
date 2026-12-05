@@ -517,8 +517,9 @@ class ChannelRouter(
         val appId = catalog.resolve(app)
             ?: return res(call, Status.FAILED, null, "I don't know an app called '$app'", "not_found" to true)
         val name = catalog.name(appId)
+        val meta = call.args["content"].str?.takeIf { it.isNotEmpty() }
         val r = inLane(ctx) {
-            guarded(15_000, { res(call, Status.FAILED, "samsung_rest", errText(it)) }) { driver.launchApp(appId) }
+            guarded(15_000, { res(call, Status.FAILED, "samsung_rest", errText(it)) }) { driver.launchApp(appId, meta) }
         }
         if (r.status == Status.VERIFIED || r.status == Status.SENT_UNVERIFIED) {
             state.set("app", appId, "hub_launch", if (r.status == Status.VERIFIED) "strong" else "weak")

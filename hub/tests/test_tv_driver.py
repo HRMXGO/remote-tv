@@ -207,6 +207,22 @@ async def test_launch_falls_back_to_websocket_when_rest_errors(monkeypatch):
         assert any(e["kind"] == "launch" and e["channel"] == "ws" for e in sim.log)
 
 
+async def test_launch_with_a_deep_link():
+    # launch_app content -> the WebSocket metaTag (REST can't carry launch data); opt-in, per app.
+    async with sim_and_driver() as (sim, drv):
+        n = len(sim.log)
+        r = await drv.launch_app(YT, "search_query=lofi+beats")
+        assert r.status == Status.VERIFIED and r.channel == "samsung_ws"
+        assert r.tool.args == {"app_id": YT, "deep_link": True}        # the query itself isn't logged
+        launches = [e for e in sim.log[n:] if e["kind"] == "launch"]
+        assert [(e["channel"], e["action_type"], e["meta"]) for e in launches] == \
+            [("ws", "DEEP_LINK", "search_query=lofi+beats")]
+        # Without one: REST first, as before.
+        n = len(sim.log)
+        await drv.launch_app(YT)
+        assert [e["channel"] for e in sim.log[n:] if e["kind"] == "launch"] == ["rest"]
+
+
 async def test_rest_launch_gets_its_own_timeout(monkeypatch):
     # A 2020 TU7000 answers POST applications/<id> only after ~4.3 s. With rest_timeout_s (2 s) the
     # launch timed out, then went out again over the WebSocket.

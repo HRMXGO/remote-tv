@@ -1,6 +1,9 @@
 package app.remotetv.shared.core
 
 import app.remotetv.shared.BrainConfig
+import kotlinx.serialization.json.JsonNull
+import app.remotetv.shared.ToolCall
+import app.remotetv.shared.AppInfo
 import app.remotetv.shared.BrainPrompt
 import app.remotetv.shared.InputPort
 import app.remotetv.shared.LocalModel
@@ -111,6 +114,22 @@ class BrainCoreTest {
         assertEquals(listOf("3201907018807"), tv.launches)
         assertEquals(Status.FAILED, b.tool("launch_app", jsonOf("app" to "Zzzflix", "content" to null)).status)
         assertTrue(b.apps().any { it.name == "YouTube" })
+    }
+
+    @Test fun launchContentIsADeepLinkOnlyFromDirectCalls() = runBlocking<Unit> {
+        val tv = FakeTv(); val b = brain(tv)
+        assertEquals(Status.VERIFIED, b.tool("launch_app", jsonOf("app" to "YouTube", "content" to "v=abc123")).status)
+        assertEquals(listOf<String?>("v=abc123"), tv.metaTags)
+        assertEquals(Status.FAILED, b.tool("launch_app", jsonOf("app" to "YouTube", "content" to "a\nb")).status)
+        assertEquals(1, tv.metaTags.size)
+        b.request("open youtube")                                         // Tier 1: never a deep link
+        assertEquals(listOf<String?>("v=abc123", null), tv.metaTags)
+        for (origin in listOf("tier1", "tier2")) {
+            val v = PlanValidator.validate(listOf(ToolCall("launch_app", jsonOf("app" to "YouTube", "content" to "v=abc123"))),
+                origin, "", Catalog(CoreConfig()).also { it.seed(listOf(AppInfo("111299001912", "YouTube"))) }, null, "on")
+            assertTrue(v.errors.isEmpty(), "${v.errors}")
+            assertEquals(JsonNull, v.calls[0].args["content"])
+        }
     }
 
     @Test fun muteSetterAndSwitchInput() = runBlocking<Unit> {

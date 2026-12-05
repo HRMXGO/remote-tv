@@ -200,10 +200,14 @@ class SamsungTv(
     }
 
     // ------------------------------------------------------------------ apps
-    override suspend fun launchApp(appId: String): StepResult = on {
-        val args = jsonOf("app_id" to appId)
+    /** [metaTag]: launch data for the app (a deep link). REST can't carry it, so it goes as a WebSocket
+     *  DEEP_LINK launch. What each app accepts is undocumented (v4 5.10; tested per app). */
+    override suspend fun launchApp(appId: String, metaTag: String?): StepResult = on {
+        // The payload itself may be a search: only its presence is logged.
+        val args = if (metaTag.isNullOrEmpty()) jsonOf("app_id" to appId) else jsonOf("app_id" to appId, "deep_link" to true)
         var channel: String? = "samsung_rest"
-        try {
+        if (!metaTag.isNullOrEmpty()) channel = wsLaunch(appId, metaTag)
+        else try {
             rest.launch(appId)
         } catch (e: TvHttpError) {
             if (e.status == 404) return@on r("launch_app", args, Status.FAILED, "samsung_rest", "app not installed",
@@ -228,10 +232,11 @@ class SamsungTv(
             "delivered" to true, "app_status" to last)
     }
 
-    private suspend fun wsLaunch(appId: String): String? {
+    private suspend fun wsLaunch(appId: String, metaTag: String = ""): String? {
         if (!ensureWs()) return null
+        val action = if (metaTag.isNotEmpty()) "DEEP_LINK" else cfg.launchActionType
         val msg = jsonOf("method" to "ms.channel.emit", "params" to mapOf("event" to "ed.apps.launch", "to" to "host",
-            "data" to mapOf("action_type" to cfg.launchActionType, "appId" to appId, "metaTag" to "")))
+            "data" to mapOf("action_type" to action, "appId" to appId, "metaTag" to metaTag)))
         return try { remote.send(msg); "samsung_ws" } catch (e: NotConnected) { null }
     }
 

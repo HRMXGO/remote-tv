@@ -510,7 +510,7 @@ internal object AbsentTv : TvDriver {
     override suspend fun connect() { throw IllegalStateException("no TV configured") }
     override suspend fun close() {}
     override suspend fun sendKey(key: String, press: String) = no("key")
-    override suspend fun launchApp(appId: String) = no("launch_app")
+    override suspend fun launchApp(appId: String, metaTag: String?) = no("launch_app")
     override suspend fun listApps(): List<AppInfo> = emptyList()
     override suspend fun sendText(text: String, submit: Boolean) = no("type_text")
     override suspend fun getVolume(): Int? = null

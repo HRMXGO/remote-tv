@@ -160,11 +160,22 @@ and when the page is hidden. A Tier 0 key cancels a running NL sequence (`reason
 ```
 
 Tools: `power{state:on|off}`, `set_volume{level}`, `adjust_volume{delta}`,
-`mute{on:true|false|"toggle"}`, `switch_input{source}`, `launch_app{app}` (name or id),
+`mute{on:true|false|"toggle"}`, `switch_input{source}`, `launch_app{app,content}` (name or id),
 `list_apps{}`, `search_app{app,query}`, `type_text{text,submit}`,
 `press_keys{keys[],repeat,interval_ms}`, `media_control{action}` (play, pause, play_pause,
 stop, rewind, fast_forward), `set_channel{number|direction}`, `get_state{}`.
 `navigate_menu` and `run_macro` return `unsupported` tonight (teach mode deferred).
+
+`launch_app.content` is optional launch data for the app (a deep link). Omitted or `null`: a
+plain launch (REST, then the WebSocket on error). A string goes as the WebSocket launch's
+`metaTag` with `action_type` `DEEP_LINK`, because REST can't carry launch data. It must be one
+non-empty line of at most 512 characters, else `E_BAD_REQUEST`. Only a direct `cmd.tool` may set
+it: Tier 1 and the AI's `content` is dropped (a plain launch). What each app accepts is
+undocumented and is tested per app; the step result shows `deep_link: true`, not the payload.
+
+```json
+→ {"v":1,"t":"cmd.tool","id":"01J…H","body":{"tool":"launch_app","args":{"app":"YouTube","content":"v=<video id>"}}}
+```
 
 ### Natural language (typed or voice)
 

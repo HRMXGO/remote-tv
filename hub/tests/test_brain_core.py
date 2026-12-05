@@ -153,6 +153,25 @@ async def test_mute_setter_and_launch_and_unknown_app(tmp_path):
     await hub.stop()
 
 
+async def test_launch_content_is_a_deep_link_only_from_direct_calls(tmp_path):
+    tv = FakeTV()
+    hub = await start_hub(tmp_path, tv)
+    s = Rec()
+    await send(hub, s, "cmd.tool", {"tool": "launch_app", "args": {"app": "YouTube", "content": "v=abc123"}})
+    assert s.last("cmd.result")["status"] == "verified" and tv.meta_tags == ["v=abc123"]
+    await send(hub, s, "cmd.tool", {"tool": "launch_app", "args": {"app": "YouTube", "content": None}})
+    assert tv.meta_tags[-1] is None
+    await send(hub, s, "cmd.tool", {"tool": "launch_app", "args": {"app": "YouTube", "content": "a\nb"}})
+    assert s.last("error")["code"] == "E_BAD_REQUEST" and len(tv.meta_tags) == 2
+
+    from remotetv.core.validator import validate
+    for origin in ("tier1", "tier2"):                                 # Tier 1 and the AI never deep-link
+        v = validate([ToolCall("launch_app", {"app": "YouTube", "content": "v=abc123"})], origin=origin, text="",
+                     catalog=hub.coordinator.catalog, current_volume=None, power="on")
+        assert v.ok and v.calls[0].args["content"] is None
+    await hub.stop()
+
+
 async def test_switch_input_key_and_source_list(tmp_path):
     tv = FakeTV()
     hub = await start_hub(tmp_path, tv)

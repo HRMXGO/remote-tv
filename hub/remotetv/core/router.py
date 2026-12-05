@@ -464,9 +464,12 @@ class ChannelRouter:
             return _res(call, Status.FAILED, None, f"I don't know an app called {app!r}", not_found=True)
         name = self.catalog.name(app_id)
 
+        content = call.args.get("content")
+        meta = content if isinstance(content, str) and content else None
+
         async def go() -> StepResult:
             try:
-                return await asyncio.wait_for(self.driver.launch_app(app_id), timeout=15.0)
+                return await asyncio.wait_for(self.driver.launch_app(app_id, meta), timeout=15.0)
             except Exception as e:
                 return _res(call, Status.FAILED, "samsung_rest", f"{type(e).__name__}: {e}")
         r = await self._in_lane(ctx, go)
