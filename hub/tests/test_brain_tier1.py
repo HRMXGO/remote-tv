@@ -48,6 +48,13 @@ VECTORS = [
     ("channel up", ("set_channel", {"number": None, "direction": "up"})),
     ("type hello world", ("type_text", {"text": "hello world", "submit": False})),
     ("what's playing", ("get_state", {})),
+    ("switch to tv", ("switch_input", {"source": "TV"})),
+    ("go back to live TV", ("switch_input", {"source": "TV"})),
+    ("switch to antenna", ("switch_input", {"source": "TV"})),
+    ("watch tv", ("switch_input", {"source": "TV"})),
+    ("put on the antenna", ("switch_input", {"source": "TV"})),
+    ("live tv", ("switch_input", {"source": "TV"})),
+    ("go back to netflix", ("launch_app", {"app": "3201907018807", "content": None})),
 ]
 
 DECLINE = [
@@ -59,6 +66,8 @@ DECLINE = [
     "switch to the cable thing",            # unknown input
     "mute the tv then pause",
     "turn on game mode",
+    "tv",                                   # bare: power or input? left to Tier 2
+    "start the tv",                         # could mean power on
 ]
 
 

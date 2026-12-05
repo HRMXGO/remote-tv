@@ -126,10 +126,18 @@ object Tier1 {
     private val RE_CHDIR = Regex("channel (up|down)|(next|previous) channel")
     private val RE_DIR = Regex("(?:go |move |press |scroll )?(up|down|left|right)(?: (\\d+)(?: times?)?| (\\d+) times?)?")
     private val RE_STATEQ = Regex("what(?:'s| is) (?:playing|on|on tv|on screen)|what am i watching|what(?:'s| is) (?:volume|current volume)|is (?:tv|it) on|how loud is it|status")
-    private val RE_INPUT = Regex("(?:switch|change|go|turn|set)(?: input| source)? to (.+)|(?:input|source) (.+)|(hdmi ?\\d)")
+    private val RE_INPUT = Regex("(?:switch|change|go|turn|set)(?: back)?(?: input| source)? to (.+)|(?:input|source) (.+)|(hdmi ?\\d)")
     private val RE_INPUT_PREFIX = Regex("^(?:input|source)\\s+")
     private val RE_HDMI = Regex("hdmi ?(\\d)")
-    private val RE_APP = Regex("(?:open|launch|start|run|go to|put on|watch|show me|show|play)(?: up)? (.+?)(?: app)?")
+    private val RE_APP = Regex("(open|launch|start|run|go to|put on|watch|show me|show|play)(?: up)? (.+?)(?: app)?")
+
+    /** The TV's own tuner (router source "TV", sent as KEY_TV). Configured input names win over these;
+     *  a bare "tv" stays ambiguous (power? input?) and is left to Tier 2. */
+    private val TUNER = setOf("tv", "live tv", "tv tuner", "tuner", "antenna", "regular tv", "normal tv",
+        "broadcast tv", "over the air")
+    private val TUNER_VERBS = setOf("open", "go to", "put on", "watch", "show me", "show")
+    private fun isTuner(target: String): Boolean = target.trim().removePrefix("the ").trim() in TUNER
+    private fun tuner() = tools(ToolCall("switch_input", jsonOf("source" to "TV")), "Switch to live TV")
 
     private fun g(m: MatchResult, i: Int): String? = m.groups[i]?.value
 
@@ -245,6 +253,7 @@ object Tier1 {
             target = RE_INPUT_PREFIX.replace(target, "")
             val port = resolveName(target, ctx.inputs)
             if (port != null) return tools(ToolCall("switch_input", jsonOf("source" to port)), "Switch to $target")
+            if (isTuner(target)) return tuner()
             RE_HDMI.matchEntire(target)?.let { hm ->
                 val p = "HDMI${hm.groupValues[1]}"
                 return tools(ToolCall("switch_input", jsonOf("source" to p)), "Switch to $p")
@@ -256,12 +265,15 @@ object Tier1 {
 
         // apps
         RE_APP.matchEntire(t)?.let { m ->
-            val appId = resolveName(m.groupValues[1], ctx.apps)
-            if (appId != null) return tools(launch(appId), "Open ${ctx.appNames[appId] ?: m.groupValues[1]}")
+            val appId = resolveName(m.groupValues[2], ctx.apps)
+            if (appId != null) return tools(launch(appId), "Open ${ctx.appNames[appId] ?: m.groupValues[2]}")
+            // "start/run/play the tv" could mean power: only these verbs mean the tuner
+            if (m.groupValues[1] in TUNER_VERBS && isTuner(m.groupValues[2])) return tuner()
             return null
         }
         val appId = ctx.apps[t] ?: ctx.apps[t.removeSuffix(" app")]
         if (appId != null) return tools(launch(appId), "Open ${ctx.appNames[appId] ?: t}")
+        if (t != "tv" && t != "the tv" && isTuner(t)) return tuner()     // "live tv", "antenna"
         return null
     }
 
