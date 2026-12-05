@@ -38,6 +38,15 @@ class ConnState(str, Enum):
     CLOSED = "closed"
 
 
+# ms.remote.imeDone this soon after our SendInputString means the TV took the text and closed the field.
+TEXT_COMMIT_WINDOW_S = 2.0
+# Detail of the PairingError raised when the TV said nothing for allow_timeout_s.
+ALLOW_TIMED_OUT = "allow prompt timed out"
+# Reconnects give up after this many silent sockets in a row with a stored token (each takes
+# allow_timeout_s; a cold-booting TU7000 was silent for under 35 s).
+SILENT_CONNECT_LIMIT = 4
+
+
 class PairingError(Exception):
     def __init__(self, state: ConnState, detail: str = "") -> None:
         super().__init__(f"{state.value}: {detail}")
@@ -60,6 +69,8 @@ class RemoteChannel:
         self._probe = probe           # REST reachability check used while the TV sleeps
         self.state = ConnState.IDLE
         self.ime_open = False
+        self.ime_session = 0                     # +1 per ms.remote.imeStart (a new TV keyboard)
+        self.text_sent_at: float | None = None   # loop time of our last SendInputString
         self.cert_changed = False
         self.last_rx: float | None = None
         self._ws: aiohttp.ClientWebSocketResponse | None = None
@@ -150,8 +161,8 @@ class RemoteChannel:
             while True:
                 now = loop.time()
                 if now >= deadline:
-                    self._set_state(ConnState.DENIED, "allow prompt timed out")
-                    raise PairingError(ConnState.DENIED, "allow prompt timed out")
+                    self._set_state(ConnState.DENIED, ALLOW_TIMED_OUT)
+                    raise PairingError(ConnState.DENIED, ALLOW_TIMED_OUT)
                 wait = deadline - now if prompted else min(self.cfg.prompt_detect_s, deadline - now)
                 try:
                     msg = await ws.receive(timeout=wait)
@@ -248,8 +259,17 @@ class RemoteChannel:
         event = data.get("event") or ""
         if event == "ms.remote.imeStart":
             self.ime_open = True
+            self.ime_session += 1
+            self.text_sent_at = None
         elif event == "ms.remote.imeEnd":
             self.ime_open = False
+        elif event == "ms.remote.imeDone":
+            # 2020 TU7000: typed text is committed at once and the field closes, with imeDone and
+            # no imeEnd. imeDone also comes when a keyboard opens, so only one soon after our text counts.
+            sent = self.text_sent_at
+            if sent is not None and asyncio.get_running_loop().time() - sent <= TEXT_COMMIT_WINDOW_S:
+                self.ime_open = False
+                self.text_sent_at = None
         for fut in self._waiters.pop(event, []):
             if not fut.done():
                 fut.set_result(data)
@@ -276,6 +296,18 @@ class RemoteChannel:
         self._reconnector = asyncio.get_running_loop().create_task(self._reconnect_loop())
 
     async def _reconnect_loop(self) -> None:
+        silent = 0
+
+        def keep_trying(e: PairingError) -> bool:
+            # A TV that is still booting (2020 TU7000 after a cold boot) opens the socket and says
+            # nothing, which looks like an Allow prompt that timed out. With a stored token that is
+            # not a refusal: try again, a few times (a real prompt would come back each time).
+            nonlocal silent
+            if e.state is ConnState.DENIED and e.detail == ALLOW_TIMED_OUT and self.has_credentials():
+                silent += 1
+                return silent < SILENT_CONNECT_LIMIT
+            return False
+
         for delay in self.cfg.reconnect_backoff_s:
             await asyncio.sleep(delay)
             if self._closing or self.connected:
@@ -283,8 +315,9 @@ class RemoteChannel:
             try:
                 await self.connect()
                 return
-            except PairingError:
-                return
+            except PairingError as e:
+                if not keep_trying(e):
+                    return
             except TVUnreachable:
                 continue
         self._set_state(ConnState.UNREACHABLE, "asleep or off network")
@@ -296,8 +329,9 @@ class RemoteChannel:
                 try:
                     await self.connect()
                     return
-                except PairingError:
-                    return
+                except PairingError as e:
+                    if not keep_trying(e):
+                        return
                 except TVUnreachable:
                     continue
 

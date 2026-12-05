@@ -43,7 +43,7 @@ def free_port_base() -> int:
 
 FAST = dict(key_interval_ms=20, prompt_detect_s=0.5, allow_timeout_s=3.0, connect_timeout_s=2.0,
             reconnect_backoff_s=(0.1, 0.2), sleep_poll_s=0.3, launch_verify_s=2.0,
-            installed_apps_timeout_s=0.5)
+            installed_apps_timeout_s=0.5, text_commit_wait_s=0.3)
 
 
 @asynccontextmanager

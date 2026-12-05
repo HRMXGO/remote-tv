@@ -37,13 +37,19 @@ class SamsungConfig:
     sleep_poll_s: float = 10.0         # REST poll while the TV seems asleep
     auto_reconnect: bool = True
     launch_verify_s: float = 3.0
+    # POST applications/<id> answers only once the app has started (2020 TU7000: ~4.3 s). With
+    # rest_timeout_s it timed out and the app was launched again over the WebSocket.
+    launch_timeout_s: float = 6.0
     launch_action_type: str = "DEEP_LINK"   # WS fallback launch: DEEP_LINK | NATIVE_LAUNCH
     installed_apps_timeout_s: float = 2.0
     # GET applications/<id> is slow and serialized on some sets (2020 TU7000: ~1.5 s each,
     # queued requests wait for each other), so it gets its own, longer timeout.
     app_status_timeout_s: float = 5.0
     # text entry (6.9)
-    text_received_broadcast: bool = True    # send custom.remote.textReceived before first text
+    text_received_broadcast: bool = True    # send custom.remote.textReceived once per TV keyboard
+    # On submit, wait this long for the TV to commit the text and close its field by itself
+    # (2020 TU7000: ~0.5 s); only if it doesn't, send SendInputEnd / Enter.
+    text_commit_wait_s: float = 1.5
     text_submit: str = "input_end"          # input_end | enter
     # audio output decides what "volume" means (6.7): tv_speakers | audio_system | other | unknown
     audio_output: str = "tv_speakers"

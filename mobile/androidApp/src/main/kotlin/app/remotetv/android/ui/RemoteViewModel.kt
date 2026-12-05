@@ -20,9 +20,12 @@ import app.remotetv.shared.TvSnapshot
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.distinctUntilChangedBy
+import kotlinx.coroutines.flow.scan
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonNull
@@ -37,6 +40,11 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
     private val brain = holder.brain
 
     val state: StateFlow<TvSnapshot> = brain.state
+
+    /** Volume for the slider, held through a one-poll gap (see [ButtonLogic.shownVolume]). */
+    val shownVolume: StateFlow<Int?> = brain.state
+        .scan(null as Int?) { last, snap -> ButtonLogic.shownVolume(last, snap) }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, null)
     val caps: StateFlow<BrainCaps> = brain.capabilities
     val settings: StateFlow<AppSettings> = holder.settings
     val download = holder.downloader.state
@@ -118,14 +126,17 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
     fun switchInput(port: String) = tool("switch_input", buildJsonObject { put("source", port) })
     fun setVolume(level: Int) = tool("set_volume", buildJsonObject { put("level", level.coerceIn(0, 100)) })
     fun power(on: Boolean) = tool("power", buildJsonObject { put("state", if (on) "on" else "off") })
-    fun mute() = tool("mute", JsonObject(mapOf("on" to JsonPrimitive("toggle"))))
+    fun mute(current: Boolean?) = tool("mute", JsonObject(mapOf("on" to ButtonLogic.muteArg(current))))
 
     fun refreshApps() = viewModelScope.launch {
         runCatching { brain.apps() }.onSuccess { if (it.isNotEmpty()) _apps.value = it }
     }
 
     // ---- keyboard to the TV (whole field, debounced 50 ms; v4 6.9) -------------------------
+    /** Live typing only with the gadget's USB keyboard. The TV's own keyboard (network_text) takes
+     *  the text once, on Submit: a 2020 TU7000 commits the first string it gets and closes the field. */
     fun keyboardChanged(text: String) {
+        if (!ButtonLogic.typesLive(caps.value.textMethods)) return
         textJob?.cancel()
         textJob = viewModelScope.launch { delay(50); brain.text(text, submit = false) }
     }

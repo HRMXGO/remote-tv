@@ -127,7 +127,9 @@ class HoldToTalk(private val context: Context, private val allowNetwork: () -> B
         override fun onError(error: Int) {
             if (released && lastPartial.isNotBlank()) { finish(lastPartial); return }
             val msg = when (error) {
-                SpeechRecognizer.ERROR_NO_MATCH, SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> "Didn't catch that"
+                SpeechRecognizer.ERROR_NO_MATCH -> "Didn't catch that"
+                // No speech at all: often a muted or missing microphone (an emulator without -allow-host-audio).
+                SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> "I didn't hear anything. Check the microphone and speak while you hold the button."
                 SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> "Microphone permission is needed"
                 SpeechRecognizer.ERROR_LANGUAGE_NOT_SUPPORTED, SpeechRecognizer.ERROR_LANGUAGE_UNAVAILABLE ->
                     if (requestModelDownload()) "Downloading the on-device speech model; try again in a minute"

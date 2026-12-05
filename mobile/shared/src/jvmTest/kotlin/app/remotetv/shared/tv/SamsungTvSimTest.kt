@@ -301,6 +301,35 @@ class SamsungTvSimTest {
         assertEquals(listOf("ms.remote.imeStart", "ms.remote.imeEnd"), imes)
         assertEquals("<redacted>", r.tool.args["text"].str)
         assertEquals(1, sim.log().count { it["kind"].str == "text_received_broadcast" })
+        // Keyboard closed: nothing is sent, and the user is told why.
+        val n = sim.log().size
+        val closed = tv.sendText("x")
+        assertEquals(Status.FAILED, closed.status)
+        assertEquals("keyboard_closed", closed.data["reason"].str)
+        assertTrue("search box" in closed.detail)
+        assertTrue(sim.log().drop(n).none { it["kind"].str in setOf("text", "text_received_broadcast") })
+    }
+
+    // Real TV (2020 TU7000, 2026-12-05): text lands only after a textReceived broadcast in the same
+    // keyboard session (one from an earlier keyboard was not enough: the TV left the search box), then
+    // the TV commits it and closes the field (imeDone, no imeEnd). Hub: test_text_on_a_tv_that_commits_at_once.
+    @Test fun textOnATvThatCommitsAtOnce() = withSim(cfg = { it.copy(textCommitWaitMs = 300) }) { sim, tv, _ ->
+        sim.post("/_sim/faults", """{"text_needs_broadcast":true,"commit_on_text":true}""")
+        sim.post("/_sim/ime", """{"open":true}""")
+        delay(150)
+        val r = tv.sendText("lofi", submit = true)
+        assertEquals(Status.SENT_UNVERIFIED, r.status)
+        assertEquals(true, r.data["committed"].bool)
+        assertEquals("typed; the TV closed its keyboard", r.detail)
+        assertFalse(tv.imeOpen)
+        assertEquals(listOf("lofi"), (sim.state()["submitted"] as JsonArray).map { it.str })
+        assertTrue(sim.log().none { it["kind"].str == "text_end" })          // no SendInputEnd after a commit
+        // A second TV keyboard: the broadcast goes again before its first text.
+        sim.post("/_sim/ime", """{"open":true}""")
+        delay(150)
+        tv.sendText("beats", submit = true)
+        assertEquals(listOf("lofi", "beats"), (sim.state()["submitted"] as JsonArray).map { it.str })
+        assertEquals(2, sim.log().count { it["kind"].str == "text_received_broadcast" })
     }
 
     @Test fun pointerMoves() = withSim { sim, tv, _ ->
@@ -348,6 +377,41 @@ class SamsungTvSimTest {
         while (tv.connectionState != ConnState.CONNECTED && waited < 4000) { delay(50); waited += 50 }
         assertEquals(ConnState.CONNECTED, tv.connectionState)
         assertEquals(Status.SENT_UNVERIFIED, tv.sendKey("KEY_HOME").status)
+    }
+
+    /** The first pairing is accepted well inside the short prompt timeout used below. */
+    private val FAST_ALLOW = listOf("--allow-delay", "0.05")
+
+    private fun SimProcess.silentConnects() = log().count { it["kind"].str == "silent" }
+
+    // Real TV (2020 TU7000, 2026-12-05): after a cold boot the remote socket opens but the TV says
+    // nothing for ~30 s. That looked like an Allow prompt timing out, and the reconnect loop stopped
+    // at "denied" for good. With a stored token it keeps trying (hub: test_tv_pairing.py).
+    private val booting: (TvConfig) -> TvConfig = {
+        it.copy(reconnectBackoffMs = listOf(100, 200), sleepPollMs = 300, allowTimeoutMs = 300, promptDetectMs = 100)
+    }
+
+    @Test fun reconnectKeepsTryingWhileTheTvBoots() = withSim(FAST_ALLOW, cfg = booting) { sim, tv, _ ->
+        sim.post("/_sim/faults", """{"silent_connects":2}""")
+        tv.dropForTest()
+        var waited = 0
+        delay(200)
+        while (tv.connectionState != ConnState.CONNECTED && waited < 6000) { delay(50); waited += 50 }
+        assertEquals(ConnState.CONNECTED, tv.connectionState)
+        assertEquals(2, sim.silentConnects())
+        assertEquals(Status.SENT_UNVERIFIED, tv.sendKey("KEY_HOME").status)
+    }
+
+    @Test fun reconnectGivesUpAfterRepeatedSilence() = withSim(FAST_ALLOW, cfg = booting) { sim, tv, _ ->
+        sim.post("/_sim/faults", """{"silent_connects":100}""")   // a real Allow prompt nobody answers looks the same
+        tv.dropForTest()
+        var waited = 0
+        while (!(sim.silentConnects() >= SILENT_CONNECT_LIMIT && tv.connectionState == ConnState.DENIED) && waited < 10_000) {
+            delay(50); waited += 50
+        }
+        delay(1000)
+        assertEquals(ConnState.DENIED, tv.connectionState)
+        assertEquals(SILENT_CONNECT_LIMIT, sim.silentConnects())
     }
 
     @Test fun legacyPlainWsNoToken() = withSim(tls = false) { sim, tv, store ->

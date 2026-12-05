@@ -31,6 +31,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.remotetv.android.ai.ModelDownloader
+import app.remotetv.android.brain.AppSettings
 
 @Composable
 fun SettingsScreen(vm: RemoteViewModel, modifier: Modifier = Modifier) {
@@ -104,9 +105,14 @@ fun SettingsScreen(vm: RemoteViewModel, modifier: Modifier = Modifier) {
         Toggle("TV speakers (exact volume slider)", s.audioOutput == "tv_speakers") { v ->
             vm.updateSettings { it.copy(audioOutput = if (v) "tv_speakers" else "external") }
         }
+        val badInputs = AppSettings.invalidInputs(inputs)
         OutlinedTextField(value = inputs, onValueChange = { inputs = it }, label = { Text("Inputs, e.g. HDMI1=PlayStation, HDMI2=Apple TV") },
+            isError = badInputs.isNotEmpty(),
+            supportingText = if (badInputs.isEmpty()) null else {
+                { Text("Unknown input ${badInputs.joinToString { "“$it”" }}. Use HDMI1 to HDMI4 or TV.") }
+            },
             modifier = Modifier.fillMaxWidth())
-        OutlinedButton(onClick = { vm.updateSettings { it.copy(inputs = inputs) } }) { Text("Save inputs") }
+        OutlinedButton(onClick = { vm.updateSettings { it.copy(inputs = inputs) } }, enabled = badInputs.isEmpty()) { Text("Save inputs") }
 
         HorizontalDivider()
         Text("Advanced (test rigs)", style = MaterialTheme.typography.titleMedium)

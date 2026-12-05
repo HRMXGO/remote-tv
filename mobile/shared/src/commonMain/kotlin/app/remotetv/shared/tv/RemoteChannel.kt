@@ -58,6 +58,11 @@ internal class RemoteChannel(
     var state: String = ConnState.IDLE
         private set
     var imeOpen = false
+    /** +1 per ms.remote.imeStart (a new TV keyboard). */
+    var imeSession = 0
+        private set
+    /** [monoMs] of our last SendInputString. */
+    var textSentAt: Long? = null
     var certChanged = false
     var lastRx: Long? = null
     private var ws: DefaultClientWebSocketSession? = null
@@ -126,8 +131,8 @@ internal class RemoteChannel(
             while (true) {
                 val now = monoMs()
                 if (now >= deadline) {
-                    setState(ConnState.DENIED, "allow prompt timed out")
-                    throw PairingException(ConnState.DENIED, "allow prompt timed out")
+                    setState(ConnState.DENIED, ALLOW_TIMED_OUT)
+                    throw PairingException(ConnState.DENIED, ALLOW_TIMED_OUT)
                 }
                 val wait = if (prompted) deadline - now else minOf(cfg.promptDetectMs, deadline - now)
                 val res = withTimeoutOrNull(wait) { session.incoming.receiveCatching() }
@@ -236,8 +241,16 @@ internal class RemoteChannel(
 
     private fun dispatch(data: JsonObject) {
         val event = data["event"].str ?: ""
-        if (event == "ms.remote.imeStart") imeOpen = true
-        else if (event == "ms.remote.imeEnd") imeOpen = false
+        when (event) {
+            "ms.remote.imeStart" -> { imeOpen = true; imeSession++; textSentAt = null }
+            "ms.remote.imeEnd" -> imeOpen = false
+            // 2020 TU7000: typed text is committed at once and the field closes, with imeDone and no
+            // imeEnd. imeDone also comes when a keyboard opens, so only one soon after our text counts.
+            "ms.remote.imeDone" -> {
+                val sent = textSentAt
+                if (sent != null && monoMs() - sent <= TEXT_COMMIT_WINDOW_MS) { imeOpen = false; textSentAt = null }
+            }
+        }
         waiters.remove(event)?.forEach { it.complete(data) }
         emit(event, data)
     }
@@ -260,17 +273,23 @@ internal class RemoteChannel(
     }
 
     private suspend fun reconnectLoop() {
+        var silent = 0
+        // A TV that is still booting (2020 TU7000 after a cold boot) opens the socket and says nothing,
+        // which looks like an Allow prompt that timed out. With a stored token that is not a refusal:
+        // try again, a few times (a real prompt would come back each time).
+        fun keepTrying(e: PairingException) =
+            e.state == ConnState.DENIED && e.detail == ALLOW_TIMED_OUT && hasCredentials() && ++silent < SILENT_CONNECT_LIMIT
         for (d in cfg.reconnectBackoffMs) {
             delay(d)
             if (closing || connected) return
-            try { connect(); return } catch (e: PairingException) { return } catch (e: TvUnreachable) { continue }
+            try { connect(); return } catch (e: PairingException) { if (!keepTrying(e)) return } catch (e: TvUnreachable) { continue }
         }
         setState(ConnState.UNREACHABLE, "asleep or off network")
         while (!closing && cfg.autoReconnect) {
             delay(cfg.sleepPollMs)
             if (connected) return
             if (probe()) {
-                try { connect(); return } catch (e: PairingException) { return } catch (e: TvUnreachable) { continue }
+                try { connect(); return } catch (e: PairingException) { if (!keepTrying(e)) return } catch (e: TvUnreachable) { continue }
             }
         }
     }
@@ -302,3 +321,13 @@ internal class RemoteChannel(
         ws?.let { try { it.close() } catch (_: Throwable) {} }
     }
 }
+
+/** ms.remote.imeDone this soon after our SendInputString means the TV took the text and closed the field. */
+internal const val TEXT_COMMIT_WINDOW_MS = 2000L
+
+/** The detail of the [PairingException] thrown when the TV said nothing for [TvConfig.allowTimeoutMs]. */
+internal const val ALLOW_TIMED_OUT = "allow prompt timed out"
+
+/** Reconnects give up after this many silent sockets in a row with a stored token (each takes
+ *  [TvConfig.allowTimeoutMs]; a cold-booting TU7000 was silent for under 35 s). */
+internal const val SILENT_CONNECT_LIMIT = 4

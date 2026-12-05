@@ -80,7 +80,11 @@ class RemoteBrain(
 
     private val coreCfg get() = coreConfig(config)
     private val stateStore = StateStore("tv_01", config.audioOutput)
-    private val catalog = Catalog(coreCfg, scope)
+    // Seeded with the last app list for this TV (or the usual apps), so "open youtube" resolves in
+    // Tier 1 while a slow TV is still listing its apps (2020 TU7000: ~25 s after each start).
+    private val catalog = Catalog(coreCfg, scope, onLoaded = { apps ->
+        appsKey()?.let { store.put(it, Catalog.encodeApps(apps)) }
+    }).apply { seed(Catalog.decodeApps(appsKey()?.let { store.get(it) }) ?: Catalog.DEFAULT_APPS) }
     private val router = ChannelRouter(coreCfg, this.driver, stateStore, catalog, this.executor, emptyMap())
     private val kbd = KeyboardManager(router)
     // Power mode (BrainConfig.powerModelUrl) goes first, then the on-device models.
@@ -108,6 +112,10 @@ class RemoteBrain(
     private val coordinator = Coordinator(router, kbd, stateStore, catalog, plannerAdapter(), scope,
         emitOutcome = { _outcomes.tryEmit(it) }, emitPrompt = { _prompts.tryEmit(it) })
 
+    /** Diagnostics for debug builds: the name of each event the TV sends (ms.remote.imeStart, …) and
+     *  the size of its data, never the data itself (it can hold typed text). */
+    var tvEventLog: ((String) -> Unit)? = null
+
     private var gadgetLink = if (executor != null || config.gadgetHost != null) LinkState.CONNECTING else LinkState.ABSENT
     private var pollJob: Job? = null
     private var warmJob: Job? = null
@@ -122,6 +130,8 @@ class RemoteBrain(
         publishCaps()
     }
 
+    private fun appsKey(): String? = config.tvHost?.let { "catalog.apps.$it" }
+
     // ---- lifecycle ----------------------------------------------------------------------
     /** Connect the TV (may show Allow on a first run) and the gadget in the background. */
     @Throws(Exception::class)
@@ -135,7 +145,7 @@ class RemoteBrain(
         pollJob = scope.launch {
             while (isActive) {
                 delay(config.statePollMs)
-                if (config.tvHost != null || injectedDriver != null) refreshState()
+                if (config.tvHost != null || injectedDriver != null) { refreshState(); relinkTv() }
             }
         }
     }
@@ -172,6 +182,21 @@ class RemoteBrain(
         stateStore.channels["samsung_ws"] = driver.connectionState
         publishState()
         return ok
+    }
+
+    /**
+     * The TV answers REST as "on" but has no remote session, and nothing will reopen it: the first
+     * connect ran while the TV was still booting (a 2020 TU7000 cold boot takes ~3 min), and the
+     * driver only retries after a session it had drops. Reopen it with the stored token, which
+     * shows nothing on the TV. Without a token, or after a refusal, it waits for the owner.
+     */
+    private suspend fun relinkTv() {
+        if (!driver.paired || driver.connectionState !in RELINK_FROM || _state.value.power != "on") return
+        try { withTimeout(8000) { driver.prewarm() } } catch (e: kotlinx.coroutines.CancellationException) {
+            if (e !is kotlinx.coroutines.TimeoutCancellationException) throw e
+        } catch (e: Exception) { }
+        stateStore.channels["samsung_ws"] = driver.connectionState
+        publishState()
     }
 
     private suspend fun refreshState() {
@@ -455,6 +480,7 @@ class RemoteBrain(
         val host = c.tvHost ?: return AbsentTv
         return SamsungTv(TvConfig(host = host, name = c.tvName, restPort = c.tvRestPort, wsPort = c.tvWsPort,
             tls = c.tvTls, upnpPort = c.tvUpnpPort, macWired = c.tvMac ?: "", keyIntervalMs = c.keyIntervalMs), store)
+            .also { tv -> tv.addListener { event, data -> tvEventLog?.invoke("$event (${data.toString().length} B)") } }
     }
 
     private fun buildExecutor(c: BrainConfig): ExecutorPort? {
@@ -464,6 +490,9 @@ class RemoteBrain(
     }
 
     companion object {
+        /** Session states [relinkTv] may leave (never "denied"/"unauthorized": those need the owner). */
+        private val RELINK_FROM = setOf("unreachable", "idle", "closed")
+
         fun coreConfig(c: BrainConfig) = CoreConfig(
             profile = ProfileCfg(audioOutput = c.audioOutput, landing = c.landing, keyIntervalMs = c.keyIntervalMs,
                 wake = WakeCfg(evidenceTimeoutMs = c.wakeTimeoutMs, uiReadyMs = c.uiReadyMs)),

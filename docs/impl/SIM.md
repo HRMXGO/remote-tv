@@ -71,7 +71,7 @@ set. `--rest-linger N` keeps REST answering N seconds after power-off (real sets
 | `POST /_sim/tokens/clear` | forget all tokens |
 | `POST /_sim/ime {"open":true}` | open/close the on-screen keyboard (emits IME events) |
 | `POST /_sim/volume {"level":30,"muted":false}` | set volume state directly |
-| `POST /_sim/faults {...}` | `ignore_keys` (list), `key_latency`, `wake_delay`, `rest_linger`, `allow_delay`, `installed_app_list`, `upnp` |
+| `POST /_sim/faults {...}` | `ignore_keys` (list), `key_latency`, `wake_delay`, `rest_linger`, `allow_delay`, `installed_app_list`, `upnp`; real 2020 TU7000 behaviour: `silent_connects` (next N remote sockets open but get no answer, as while booting), `text_needs_broadcast` (text lands only after a `custom.remote.textReceived` in the same keyboard session), `commit_on_text` (text is committed and the field closes with `ms.remote.imeDone`) |
 
 ## In-process use (pytest)
 

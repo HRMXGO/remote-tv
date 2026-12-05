@@ -78,4 +78,34 @@ class CatalogTest {
         assertFalse(cat.loaded)                                  // defaults, retried on next use
         assertTrue(cat.apps.isNotEmpty())
     }
+
+    // Found on the real TV (2020 TU7000, 2026-12-05): it needs ~25 s to list its apps, and until
+    // then "open youtube" missed Tier 1 and waited for a model ("The AI model took too long").
+    @Test fun seedResolvesUntilTheTvListsItsApps() = runBlocking<Unit> {
+        val saved = mutableListOf<List<AppInfo>>()
+        val cat = Catalog(CoreConfig(apps = listOf(AppCfg("Plex", "3201512006963", listOf("plex server")))),
+            onLoaded = { saved.add(it) })
+        assertNull(cat.resolve("youtube"))
+        cat.seed(Catalog.DEFAULT_APPS)
+        assertFalse(cat.loaded)
+        assertEquals(YT, cat.resolve("youtube"))
+        assertEquals(PRIME, cat.resolve("amazon"))               // catalog alias of a guessed app
+        cat.refresh(SlowDriver(listOf(AppInfo(YT, "YouTube"))))
+        assertTrue(cat.loaded)
+        assertEquals(YT, cat.resolve("youtube"))
+        assertNull(cat.resolve("amazon"))                        // guess dropped: the TV didn't list it
+        assertEquals("3201512006963", cat.resolve("plex server")) // config entries stay
+        assertEquals(listOf(listOf(AppInfo("3201512006963", "Plex"), AppInfo(YT, "YouTube"))), saved)
+        cat.seed(Catalog.DEFAULT_APPS)                           // too late: the real list wins
+        assertNull(cat.resolve("amazon"))
+    }
+
+    @Test fun storedAppListRoundTrips() {
+        val apps = listOf(AppInfo(YT, "YouTube"), AppInfo(PRIME, "Prime \"Video\""))
+        assertEquals(apps, Catalog.decodeApps(Catalog.encodeApps(apps)))
+        assertNull(Catalog.decodeApps(null))
+        assertNull(Catalog.decodeApps("[]"))
+        assertNull(Catalog.decodeApps("not json"))
+        assertNull(Catalog.decodeApps("""[{"id":"1"}]"""))
+    }
 }

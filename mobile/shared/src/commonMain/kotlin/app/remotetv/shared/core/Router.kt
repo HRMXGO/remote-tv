@@ -24,9 +24,13 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonArray
 
 /**
  * Channel router + dispatcher (plan 4.5, 4.6, 6.7, 6.8); port of hub/remotetv/core/router.py.
@@ -72,14 +76,31 @@ class ExecContext(
 }
 
 /** App catalog: driver list + config entries + aliases (entity resolver input).
- *  The shared refresh runs in [scope]; null = the first caller's context, detached from its Job. */
-class Catalog(cfg: CoreConfig, private val scope: CoroutineScope? = null) {
-    var apps: MutableList<AppInfo> = cfg.apps.map { AppInfo(it.id, it.name) }.toMutableList()
-    val aliases: MutableMap<String, String> = mutableMapOf<String, String>().apply {
-        for (a in cfg.apps) for (al in a.aliases) put(al.lowercase(), a.id)
-    }
+ *  The shared refresh runs in [scope]; null = the first caller's context, detached from its Job.
+ *  [onLoaded] gets every successful listing (the phone caches it for its next start). */
+class Catalog(
+    cfg: CoreConfig,
+    private val scope: CoroutineScope? = null,
+    private val onLoaded: ((List<AppInfo>) -> Unit)? = null,
+) {
+    private val configured = cfg.apps.map { AppInfo(it.id, it.name) }
+    private val configAliases = buildMap { for (a in cfg.apps) for (al in a.aliases) put(al.lowercase(), a.id) }
+    var apps: MutableList<AppInfo> = configured.toMutableList()
+    val aliases: MutableMap<String, String> = configAliases.toMutableMap()
     var loaded = false
+    private var seeded = false
     private var refreshing: Deferred<Unit>? = null
+
+    /** Until the TV's own list arrives (a 2020 TU7000 needs ~25 s), resolve names against [guess]:
+     *  the last listing for this TV, or [DEFAULT_APPS]. Without it, "open youtube" right after the
+     *  phone app starts misses Tier 1 and waits for a model. The first real listing replaces it. */
+    fun seed(guess: List<AppInfo>) {
+        if (loaded || guess.isEmpty()) return
+        val known = apps.map { it.appId }.toMutableSet()
+        for (a in guess) if (known.add(a.appId)) apps.add(a)
+        addCatalogAliases(known)
+        seeded = true
+    }
 
     /** Single-flight: concurrent callers (warm-up, apps(), the list_apps tool) share one driver
      *  listing instead of stacking requests on a TV that answers them one at a time. A cancelled
@@ -98,10 +119,16 @@ class Catalog(cfg: CoreConfig, private val scope: CoroutineScope? = null) {
             if (e is TimeoutCancellationException) emptyList() else throw e
         } catch (e: Exception) { emptyList() }
         if (listed.isNotEmpty()) {
+            if (seeded) {                                        // drop guesses the TV didn't list
+                apps = configured.toMutableList()
+                aliases.clear(); aliases.putAll(configAliases)
+                seeded = false
+            }
             val known = apps.map { it.appId }.toMutableSet()
             for (a in listed) if (known.add(a.appId)) apps.add(a)
             addCatalogAliases(known)
             loaded = true
+            onLoaded?.invoke(apps.toList())
         }
         if (apps.isEmpty()) apps = DEFAULT_APPS.toMutableList()
     }
@@ -128,6 +155,20 @@ class Catalog(cfg: CoreConfig, private val scope: CoroutineScope? = null) {
     companion object {
         /** A real TV can take ~25 s to list apps (catalog probe at ~1.5 s per app, see SamsungTv). */
         const val REFRESH_TIMEOUT_MS = 60_000L
+
+        /** The app list as stored between runs: `[{"id":…,"name":…}, …]`. */
+        fun encodeApps(apps: List<AppInfo>): String =
+            JsonArray(apps.map { JsonObject(mapOf("id" to JsonPrimitive(it.appId), "name" to JsonPrimitive(it.name))) }).toString()
+
+        /** Null if [text] is missing or unreadable (then the caller falls back to [DEFAULT_APPS]). */
+        fun decodeApps(text: String?): List<AppInfo>? = text?.let {
+            runCatching {
+                Json.parseToJsonElement(it).jsonArray.map { e ->
+                    val o = e.jsonObject
+                    AppInfo(o.getValue("id").jsonPrimitive.content, o.getValue("name").jsonPrimitive.content)
+                }
+            }.getOrNull()
+        }?.takeIf { it.isNotEmpty() }
 
         /** Well-known Samsung app ids [U] (hub/remotetv/core/fakes.py). */
         val DEFAULT_APPS = listOf(

@@ -147,6 +147,43 @@ async def test_reconnect_after_tv_sleeps_and_wakes():
         assert drv.conn_state == "connected"
 
 
+def _silent(sim):
+    return sum(1 for e in sim.log if e["kind"] == "silent")
+
+
+async def _wait_state(drv, want, timeout=6.0):
+    for _ in range(int(timeout / 0.05)):
+        if drv.conn_state == want:
+            return
+        await asyncio.sleep(0.05)
+
+
+async def test_reconnect_keeps_trying_while_the_tv_boots():
+    # Real TV (2020 TU7000, 2026-12-05): after a cold boot the remote socket opens but the TV says
+    # nothing for ~30 s. That looked like an Allow prompt timing out, and the reconnect loop stopped
+    # at "denied" for good. With a stored token it keeps trying.
+    async with sim_and_driver(cfg_kw={"allow_timeout_s": 0.3, "prompt_detect_s": 0.1}) as (sim, drv):
+        sim.opts.silent_connects = 2
+        await drv.remote.drop_for_test()
+        await _wait_state(drv, "connected")
+        assert drv.conn_state == "connected" and _silent(sim) == 2
+        r = await drv.send_key("KEY_DOWN")
+        assert r.status == Status.SENT_UNVERIFIED
+
+
+async def test_reconnect_gives_up_after_repeated_silence():
+    from remotetv.tv.remote import SILENT_CONNECT_LIMIT
+    async with sim_and_driver(cfg_kw={"allow_timeout_s": 0.2, "prompt_detect_s": 0.05}) as (sim, drv):
+        sim.opts.silent_connects = 100        # a real Allow prompt nobody answers looks the same
+        await drv.remote.drop_for_test()
+        for _ in range(200):
+            await asyncio.sleep(0.05)
+            if _silent(sim) >= SILENT_CONNECT_LIMIT and drv.conn_state == "denied":
+                break
+        await asyncio.sleep(1.0)
+        assert drv.conn_state == "denied" and _silent(sim) == SILENT_CONNECT_LIMIT
+
+
 async def test_legacy_plain_ws_no_token():
     async with sim_and_driver(cfg_kw={"use_tls": False}, pair=False) as (sim, drv):
         drv.cfg.ws_port = drv.cfg.rest_port   # legacy remote lives on :8001

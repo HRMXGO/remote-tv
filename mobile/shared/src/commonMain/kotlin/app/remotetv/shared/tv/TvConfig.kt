@@ -29,13 +29,19 @@ data class TvConfig(
     val sleepPollMs: Long = 10_000,
     val autoReconnect: Boolean = true,
     val launchVerifyMs: Long = 3000,
+    // POST applications/<id> answers only once the app has started (2020 TU7000: ~4.3 s). With
+    // restTimeoutMs it timed out and the app was launched again over the WebSocket.
+    val launchTimeoutMs: Long = 6000,
     val launchActionType: String = "DEEP_LINK",
     val installedAppsTimeoutMs: Long = 2000,
     // GET applications/<id> is slow and serialized on some sets (2020 TU7000: ~1.5 s each,
     // queued requests wait for each other), so it gets its own, longer timeout.
     val appStatusTimeoutMs: Long = 5000,
     // text entry (6.9)
-    val textReceivedBroadcast: Boolean = true,
+    val textReceivedBroadcast: Boolean = true,  // custom.remote.textReceived once per TV keyboard
+    // On submit, wait this long for the TV to commit the text and close its field by itself
+    // (2020 TU7000: ~0.5 s); only if it doesn't, send SendInputEnd / Enter.
+    val textCommitWaitMs: Long = 1500,
     val textSubmit: String = "input_end",    // input_end | enter
     // audio output decides what "volume" means (6.7): tv_speakers | audio_system | other | unknown
     val audioOutput: String = "tv_speakers",

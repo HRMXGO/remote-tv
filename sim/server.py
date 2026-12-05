@@ -69,6 +69,12 @@ class SimOptions:
     installed_app_list: bool = True   # answer ed.installedApp.get (newer sets may not)
     ignore_keys: tuple[str, ...] = ()  # acked but ignored (fault injection)
     key_latency: float = 0.0       # delay before a key takes effect
+    silent_connects: int = 0       # next N remote sockets open but get no answer (TV still booting)
+    # 2020 TU7000 text entry (2026-12-05): text lands only after a custom.remote.textReceived
+    # broadcast in the same keyboard session, and the TV then commits it and closes the field
+    # (ms.remote.imeDone, no imeEnd).
+    text_needs_broadcast: bool = False
+    commit_on_text: bool = False
     model: str = "QN65Q80BAFXZA"
     name: str = "[TV] Samsung Q80B (sim)"
 
@@ -90,6 +96,7 @@ class TVSimState:
     foreground: str | None = None
     ime_open: bool = False
     text_field: str = ""
+    text_ready: bool = False       # textReceived broadcast seen in this keyboard session
     submitted: list[str] = field(default_factory=list)
     pointer: list[int] = field(default_factory=lambda: [0, 0])
     tokens: dict[str, str] = field(default_factory=dict)  # token -> client name
@@ -364,6 +371,11 @@ class SamsungSim:
                 setattr(self.opts, k, float(body[k]))
         if "installed_app_list" in body:
             self.opts.installed_app_list = bool(body["installed_app_list"])
+        if "silent_connects" in body:
+            self.opts.silent_connects = int(body["silent_connects"])
+        for k in ("text_needs_broadcast", "commit_on_text"):
+            if k in body:
+                setattr(self.opts, k, bool(body[k]))
         if "upnp" in body:
             self.opts.upnp = bool(body["upnp"])
             if not self.opts.upnp:
@@ -410,6 +422,7 @@ class SamsungSim:
         self.state.ime_open = open_
         if open_:
             self.state.text_field = ""
+            self.state.text_ready = False
         self._record("sim", "ime", open=open_)
         await self._broadcast({"event": "ms.remote.imeStart" if open_ else "ms.remote.imeEnd",
                                "data": ""})
@@ -523,6 +536,13 @@ class SamsungSim:
         ws = web.WebSocketResponse(autoping=True)
         await ws.prepare(request)
         self._record("ws", "client_open", client=name, has_token=bool(token), legacy=legacy)
+        if self.opts.silent_connects > 0 and not legacy:
+            # A 2020 TU7000 after a cold boot: the socket opens, then nothing, even for a known token.
+            self.opts.silent_connects -= 1
+            self._record("ws", "silent", client=name)
+            async for _ in ws:
+                pass
+            return ws
 
         authorized = legacy or (token is not None and self.state.tokens.get(token) == name)
         if not authorized:
@@ -590,10 +610,15 @@ class SamsungSim:
                 await self._key(params["DataOfCmd"], params.get("Cmd", "Click"))
             elif kind == "SendInputString":
                 text = base64.b64decode(params["Cmd"]).decode("utf-8")
-                accepted = self.state.ime_open
+                accepted = self.state.ime_open and (self.state.text_ready or not self.opts.text_needs_broadcast)
                 if accepted:
                     self.state.text_field = text   # replaces (assumption [U] in plan 6.9)
                 self._record("ws", "text", text=text, accepted=accepted)
+                if accepted and self.opts.commit_on_text:
+                    self.state.submitted.append(text)
+                    self.state.ime_open = False
+                    self._record("sim", "ime", open=False, committed=True)
+                    await self._broadcast({"event": "ms.remote.imeDone", "data": ""})
             elif kind == "SendInputEnd":
                 self._record("ws", "text_end", text=self.state.text_field,
                              accepted=self.state.ime_open)
@@ -629,6 +654,7 @@ class SamsungSim:
                     await ws.send_str(json.dumps({"event": "ed.installedApp.get",
                                                   "data": {"data": apps}, "from": "host"}))
             elif event == "custom.remote.textReceived":
+                self.state.text_ready = self.state.ime_open
                 self._record("ws", "text_received_broadcast")
             else:
                 self._record("ws", "unknown_emit", event=event)

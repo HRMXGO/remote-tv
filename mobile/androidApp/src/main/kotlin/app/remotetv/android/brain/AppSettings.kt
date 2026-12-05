@@ -44,7 +44,16 @@ data class AppSettings(
     )
 
     companion object {
-        fun parseInputs(text: String): List<InputPort> =
+        /** Valid entries only: unknown ports are dropped (see [invalidInputs] for the form). */
+        fun parseInputs(text: String): List<InputPort> = parseAll(text).filter { isKnownPort(it.port) }
+
+        /** Port names in [text] the TV has no key for, e.g. "VOLUME15" when a command was typed here by mistake. */
+        fun invalidInputs(text: String): List<String> = parseAll(text).map { it.port }.filterNot(::isKnownPort)
+
+        /** HDMI1..HDMI9 and TV (the tuner): the inputs the brain can switch to with a key. */
+        fun isKnownPort(port: String): Boolean = port == "TV" || Regex("HDMI[1-9]").matches(port)
+
+        private fun parseAll(text: String): List<InputPort> =
             text.split(',', '\n').map { it.trim() }.filter { it.isNotEmpty() }.map { item ->
                 val (port, label) = item.split('=', limit = 2).let { it[0].trim() to it.getOrNull(1)?.trim() }
                 InputPort(port.uppercase().replace(" ", ""), label?.takeIf { it.isNotEmpty() })
