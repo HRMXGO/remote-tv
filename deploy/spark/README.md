@@ -6,7 +6,7 @@ free the rest of the time. `rtv-ai-manager` does this; the hub (and the phone) o
 
 ```
 phone opens the remote -> hub: POST /wake ------> rtv-ai-manager (Spark, 100.x.y.z:8090)
-                          hub: POST /wake every 300 s while a remote is open (keepalive)
+                          hub: POST /wake every 300 s while a remote is in use (keepalive)
                                                     | starts scripts/serve_inkling.sh
                                                     v
 Tier 2 request -------> vLLM (Spark, 100.x.y.z:8000/v1, model "inkling-2-mini")
@@ -44,12 +44,14 @@ In the hub's `config.toml`:
 ```toml
 [ai.wake]
 url = "http://100.x.y.z:8090"     # the Spark's Tailscale IP
+# active_window_s = 1800           # keepalives stop 30 min after the last command
 
 [[ai.providers]]                   # put the Spark first
 name = "dgx-spark"
 kind = "openai_compat"
 base_url = "http://100.x.y.z:8000/v1"
 model = "inkling-2-mini"
+timeout_s = 7                      # measured: p90 3.8 s, max 6.3 s per Tier 2 turn
 ```
 
 ## API

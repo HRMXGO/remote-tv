@@ -166,7 +166,7 @@ If neither machine answers, free-form sentences show "AI unavailable"; simple ph
 Optional fallback on this Mac: `ollama serve`, `ollama pull inkling-2-mini`, then uncomment the
 `mac-ollama` block in `hub/config.toml`.
 
-### AI on demand (the DGX Spark loads the model only while the remote is open)
+### AI on demand (the DGX Spark loads the model only while the remote is in use)
 
 The Spark stays on, but the model runs only while someone uses the remote. A small "AI manager"
 service on the Spark starts the model when asked and unloads it after its own idle time. Point
@@ -175,8 +175,9 @@ the hub at it in `hub/config.toml` (under the `[ai]` block and its providers):
 ```
 [ai.wake]
 url = "http://100.x.y.z:8090"   # the Spark's Tailscale address, AI manager port
-keepalive_s = 300               # while a phone is connected, say "still here" this often
+keepalive_s = 300               # while the remote is in use, say "still here" this often
 timeout_s = 3                   # give up on the manager after this long
+active_window_s = 1800          # "in use" = a command (button, sentence, app...) in the last 30 min
 ```
 
 Restart the hub; the start-up lines show `AI wake   : ON  manager http://…`. Without `[ai.wake]`
@@ -190,8 +191,12 @@ What the family sees:
 - If it became ready meanwhile: *"The AI just became ready. Please try again."*
 - If the model failed to start: *"The AI couldn't start. …"* (check the manager's log on the Spark).
 - If the Spark is off or off the tailnet: *"The AI computer is off or offline. …"*
-- Once everyone closes the remote, the hub stops sending keepalives and the Spark unloads the
-  model after its idle time.
+- The hub sends keepalives only while someone uses the remote: a button, a sentence, an app
+  launch and so on in the last `active_window_s` (30 min). A remote left open on a phone or a
+  browser tab with nobody touching it doesn't count. So 30 min after the last command the
+  keepalives stop, and the Spark unloads the model after its own idle time (30 more min).
+  Using the remote again (or the next sentence) wakes it.
+- Once everyone closes the remote, the hub stops sending anything at all.
 
 ## D) Troubleshooting: the 9 most likely problems
 

@@ -30,6 +30,11 @@ HOLD_CREDIT_EXPIRE_S = 0.3
 HOLD_STALL_S = 1.0
 HOLD_MAX_S = 5.0
 HOLD_MAX_VOLUP = 15
+# Messages that mean someone is using the remote ([ai.wake] active_window_s). Not ping or
+# tv.prewarm: apps send those on their own while the remote merely stays open.
+USER_TYPES = frozenset({"cmd.key", "cmd.tool", "cmd.text", "cmd.pointer", "kbd.open", "kbd.close",
+                        "kbd.set_method", "nl.request", "nl.final", "nl.cancel", "nl.answer",
+                        "listen.start", "listen.stop"})
 
 
 class ApiError(Exception):
@@ -122,6 +127,7 @@ class Coordinator:
         self.hub_info = hub_info or {}
         self.sessions: set[Any] = set()
         self.on_session_added: list[Callable[[], None]] = []   # e.g. the hub waking the AI ([ai.wake])
+        self.on_used: list[Callable[[], None]] = []            # a phone sent a command (USER_TYPES)
         self._done: dict[tuple[str, str], tuple[float, str, dict[str, Any]]] = {}
         self._inflight: dict[tuple[str, str], asyncio.Future[tuple[str, dict[str, Any]]]] = {}
         self.holds: dict[tuple[str, str], Hold] = {}
@@ -230,6 +236,9 @@ class Coordinator:
             await session.send("error", ApiError("E_BAD_REQUEST", "body must be an object").body(), re=mid)
             return
         deadline = self._deadline(msg, recv, default_ttl=1500 if t in ("cmd.key", "cmd.pointer", "cmd.text") else 5000)
+        if t in USER_TYPES:
+            for fn in list(self.on_used):
+                fn()
         if t == "ping":
             await session.send("pong", {"hub_ms": hub_ms()}, re=mid)
         elif t == "tv.prewarm":

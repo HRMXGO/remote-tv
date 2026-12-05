@@ -19,6 +19,7 @@ from remotetv.ai.providers.base import ProviderError
 from remotetv.ai.providers.mock import ScriptedProvider
 from remotetv.ai.wake import MESSAGES
 from remotetv.api.server import HubServer
+from remotetv.core.coordinator import USER_TYPES
 from remotetv.core.hub import Hub
 
 pytestmark = pytest.mark.asyncio
@@ -99,10 +100,12 @@ async def wait_for(pred, timeout=3.0):
 async def test_build_waker_config():
     assert build_waker(None) is None
     w = build_waker({"url": "http://100.x.y.z:8090/"})
-    assert (w.url, w.keepalive_s, w.timeout_s, w.state) == ("http://100.x.y.z:8090", 300.0, 3.0, "off")
-    w = build_waker({"url": "http://h:1", "keepalive_s": 60, "timeout_s": 1.5})
-    assert (w.keepalive_s, w.timeout_s) == (60.0, 1.5)
-    for bad in ({"url": "http://h:1", "keepalive": 60}, {}, {"url": "h:8090"}, {"url": "http://h", "timeout_s": 0}):
+    assert (w.url, w.keepalive_s, w.timeout_s, w.active_window_s, w.state) == (
+        "http://100.x.y.z:8090", 300.0, 3.0, 1800.0, "off")
+    w = build_waker({"url": "http://h:1", "keepalive_s": 60, "timeout_s": 1.5, "active_window_s": 600})
+    assert (w.keepalive_s, w.timeout_s, w.active_window_s) == (60.0, 1.5, 600.0)
+    for bad in ({"url": "http://h:1", "keepalive": 60}, {}, {"url": "h:8090"}, {"url": "http://h", "timeout_s": 0},
+                {"url": "http://h", "active_window_s": 0}):
         with pytest.raises(ValueError):
             build_waker(bad)
     assert build_planner({"providers": [{"name": "offline", "kind": "mock"}]}).waker is None
@@ -158,26 +161,70 @@ async def test_wake_on_session_add_and_ai_state_in_state_update(tmp_path):
             await hub.stop()
 
 
-async def test_keepalive_only_while_a_session_is_connected(tmp_path):
+async def test_keepalive_only_while_the_remote_is_used(tmp_path):
+    """Owner's policy: keepalives only while a phone sent a command in the last active_window_s.
+    A remote left open (an idle browser tab) lets the Spark unload; opening it still wakes."""
     async with manager("ready") as (mgr, url):
-        hub = await start_hub(tmp_path, planner=down_planner(url, keepalive_s=0.1))
+        hub = await start_hub(tmp_path, planner=down_planner(url, keepalive_s=0.1, active_window_s=0.5))
         try:
             await asyncio.sleep(0.3)
-            assert not mgr.wakes                                          # no phone: no wakes
-            s = Rec()
-            hub.coordinator.add_session(s)
-            await asyncio.sleep(0.65)
-            n = len(mgr.wakes)
-            assert 4 <= n <= 8, n                                         # ~every 0.1 s
-            gaps = [b - a for a, b in zip(mgr.wakes, mgr.wakes[1:])]
-            assert min(gaps) >= 0.09, gaps
+            assert not mgr.wakes and not mgr.statuses                     # no phone: nothing
+            s = Rec(hub=hub)
+            hub.coordinator.add_session(s)                                # opening the remote: wake once
+            await wait_for(lambda: len(mgr.wakes) == 1)
+            for _ in range(4):                                            # apps send these on their own
+                await send(hub, s, "ping")
+                await send(hub, s, "tv.prewarm")
+                await asyncio.sleep(0.1)
+            assert len(mgr.wakes) == 1 and mgr.statuses >= 3              # open but unused: status only
+            t_cmd = time.monotonic()
+            await send(hub, s, "cmd.key", {"key": "volume_up"})           # used: wake now...
+            await wait_for(lambda: len(mgr.wakes) == 2)
+            assert mgr.wakes[1] - t_cmd < 0.05
+            await asyncio.sleep(0.3)
+            await send(hub, s, "cmd.key", {"key": "volume_down"})         # ...and keep it awake while used
+            last = time.monotonic()
+            await asyncio.sleep(0.9)                                      # window over: keepalives stop
+            n, st = len(mgr.wakes), mgr.statuses
+            assert 2 + 6 <= n <= 2 + 10, n                                # ~every 0.1 s for ~0.8 s
+            assert mgr.wakes[-1] - last < 0.5 + 0.1 + 0.05
+            gaps = [b - a for a, b in zip(mgr.wakes[1:], mgr.wakes[2:])]
+            assert min(gaps) >= 0.09, gaps                                # a second command: no extra wake
+            await asyncio.sleep(0.4)
+            assert len(mgr.wakes) == n and mgr.statuses >= st + 3         # unused again: status only
             hub.coordinator.remove_session(s)
-            await asyncio.sleep(0.15)                                     # at most one more
-            n = len(mgr.wakes)
-            await asyncio.sleep(0.5)
-            assert len(mgr.wakes) == n and mgr.statuses == 0              # quiet; the manager will unload
+            await asyncio.sleep(0.15)
+            n, st = len(mgr.wakes), mgr.statuses
+            await asyncio.sleep(0.4)
+            assert (len(mgr.wakes), mgr.statuses) == (n, st)              # nobody connected: nothing at all
             hub.coordinator.add_session(s)                                # remote opened again
             await wait_for(lambda: len(mgr.wakes) == n + 1)
+        finally:
+            await hub.stop()
+
+
+async def test_which_messages_count_as_using_the_remote():
+    assert {"cmd.key", "cmd.tool", "cmd.text", "cmd.pointer", "nl.request", "nl.answer",
+            "listen.start", "kbd.open"} <= USER_TYPES
+    assert not {"ping", "tv.prewarm", "session.hello"} & USER_TYPES
+
+
+async def test_unused_remote_shows_the_ai_asleep_and_the_mic_wakes_it(tmp_path):
+    async with manager("ready") as (mgr, url):
+        hub = await start_hub(tmp_path, planner=down_planner(url, keepalive_s=0.1, active_window_s=0.3))
+        try:
+            s = Rec(hub=hub)
+            hub.coordinator.add_session(s)
+            await wait_for(lambda: hub.state.ai == "ready")
+            mgr.state = "off"                                             # the Spark unloaded it (idle)
+            await wait_for(lambda: hub.state.ai == "off")                 # the next status check shows it
+            await wait_for(lambda: any(b.get("ai") == "off" for b in s.of("state.update")))
+            st = mgr.statuses
+            await asyncio.sleep(0.35)
+            assert mgr.statuses <= st + 4 and len(mgr.wakes) == 1         # "off" isn't polled every 5 s/0.1 s+
+            mgr.state = "starting"
+            await send(hub, s, "listen.start")                            # the mic: wake right away
+            await wait_for(lambda: len(mgr.wakes) == 2 and hub.state.ai == "starting")
         finally:
             await hub.stop()
 

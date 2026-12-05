@@ -77,16 +77,18 @@ model = "inkling-2-mini"
 tool_choice = "auto"
 extra_body = { chat_template_kwargs = { reasoning_effort = "none" } }
 local = true
-timeout_s = 4
+timeout_s = 7          # measured on the Spark: p90 3.8 s, max 6.3 s per turn; 4 s cut off ~1 in 6
 
-# Optional: AI on demand. The DGX Spark's "AI manager" loads the model only while someone has the
-# remote open (the hub wakes it when a phone connects, then every keepalive_s while one stays
-# connected) and unloads it after its own idle time. Leave out to treat the model as always on.
+# Optional: AI on demand. The DGX Spark's "AI manager" loads the model only while someone uses the
+# remote (the hub wakes it when a phone connects, then every keepalive_s while a phone has sent a
+# command in the last active_window_s) and unloads it after its own idle time. Leave out to treat
+# the model as always on.
 # See docs/impl/RUNBOOK.md section C.
 # [ai.wake]
 # url = "http://100.x.y.z:8090"     # the AI manager on the Spark (Tailscale address)
 # keepalive_s = 300
 # timeout_s = 3
+# active_window_s = 1800            # keepalives stop 30 min after the last command (idle open tabs)
 
 # Optional: this Mac through Ollama (`ollama serve`, then `ollama pull inkling-2-mini`).
 # [[ai.providers]]
