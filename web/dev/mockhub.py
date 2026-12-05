@@ -44,6 +44,10 @@ class MockHub:
         self.sockets: set[web.WebSocketResponse] = set()
         self.tv = {"power": "on", "volume": 12, "mute": False, "app": None, "input": "TV"}
         self.log: list[dict] = []  # every message received, for tests
+        # TV keyboard (network_text) like the 2020 TU7000: text only while the TV reports its keyboard
+        # open, and the TV commits the text at once and closes its keyboard (imeDone).
+        self.kbd_method = "network_text"
+        self.ime_open = True
         self.prompts: dict[str, asyncio.Future] = {}
         self.kbd_session = 0
 
@@ -54,6 +58,7 @@ class MockHub:
         app.router.add_get("/v1/ws", self.ws)
         app.router.add_get("/v1/state", self.get_state)
         app.router.add_get("/v1/_log", self.get_log)  # test helper
+        app.router.add_post("/v1/_ime", self.set_ime)  # test helper: {"open": false} = TV keyboard closed
         app.router.add_get("/", lambda r: web.FileResponse(WEB_ROOT / "index.html"))
         app.router.add_static("/", WEB_ROOT, show_index=False)
 
@@ -62,6 +67,10 @@ class MockHub:
 
     async def get_log(self, _req):
         return web.json_response(self.log)
+
+    async def set_ime(self, req):
+        self.ime_open = bool((await req.json()).get("open", True))
+        return web.json_response({"open": self.ime_open})
 
     def _auth_header(self, req) -> dict | None:
         h = req.headers.get("Authorization", "")
@@ -183,7 +192,9 @@ class MockHub:
         elif t in ("kbd.open", "kbd.set_method"):
             if t == "kbd.open":
                 self.kbd_session += 1
+                self.ime_open = True                  # as if the user opened a search box on the TV
             method = b.get("method") if t == "kbd.set_method" and b.get("method") != "auto" else "network_text"
+            self.kbd_method = method
             await self.send(ws, "kbd.state", {"open": True, "trigger": "user", "method": method,
                                               "reason": "TV keyboard is open" if method == "network_text" else "chosen by you",
                                               "constraints": {"charset": "unicode", "max_len": 256},
@@ -192,6 +203,15 @@ class MockHub:
             await self.send(ws, "kbd.state", {"open": False, "trigger": "user", "kbd_session": b.get("kbd_session")})
         elif t == "cmd.text":
             n = len(b.get("text", ""))
+            if self.kbd_method == "network_text" and not self.ime_open:   # the real hub's KEYBOARD_CLOSED
+                await self.result(ws, mid, "failed", typed=0, of=n, detail=(
+                    "The TV keyboard isn't open. Open a search box on the TV first; if one is already open, "
+                    "close it and open it again. Apps with their own keyboard, like YouTube and Netflix, "
+                    "can't take phone typing."), data={"delivered": False, "method": "network_text", "ime_open": False})
+                return
+            if self.kbd_method == "network_text" and n:                     # committed at once: field closes
+                self.ime_open = False
+                await self.send(ws, "kbd.state", {"open": False, "trigger": "tv", "kbd_session": b.get("kbd_session")})
             await self.result(ws, mid, "sent_unverified", typed=n, of=n)
         elif t == "nl.request":
             await self.nl(ws, b, mid)

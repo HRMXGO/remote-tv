@@ -3,6 +3,7 @@ import {
   ulid, normalizeState, volumeIsAbsolute, outcomeLabel, errorText, isSilentError,
   parsePairInput, pairFromLocation, extractApps, DEFAULT_APPS, DEFAULT_INPUTS,
   REPEATABLE_KEYS, classifyGesture, prettyKey, describeTool, appName, inputsFromCaps,
+  sendsLiveText, textFailureText,
 } from "./proto.js";
 import { HubClient } from "./hub.js";
 import { HoldToTalk, speechSupported } from "./voice.js";
@@ -735,12 +736,13 @@ function initVoice() {
 }
 
 // ====================================================================== keyboard to TV (6.9)
-const kbd = { open: false, session: null, rev: 0, method: null, constraints: null, clearFirst: false, debounce: null, lastSent: "" };
+const kbd = { open: false, session: null, rev: 0, method: null, constraints: null, clearFirst: false, debounce: null, lastSent: "", finishing: false };
 
 function openKeyboard(trigger) {
   $("#kbd-pill").hidden = true;
   if (!client.connected) { notConnected(); return; }
-  kbd.open = true; kbd.rev = 0; kbd.lastSent = ""; kbd.clearFirst = false;
+  kbd.open = true; kbd.rev = 0; kbd.lastSent = ""; kbd.clearFirst = false; kbd.finishing = false;
+  $("#kbd-submit").disabled = false;
   $("#kbd-input").value = "";
   $("#kbd-status").textContent = "";
   $("#kbd-method").textContent = "Asking the hub which method to use…";
@@ -750,7 +752,7 @@ function openKeyboard(trigger) {
 }
 function closeKeyboard({ notify = true } = {}) {
   if (!kbd.open) return;
-  flushText(false);
+  flushText(false);                 // live methods only: the TV keyboard gets text in finishTyping()
   kbd.open = false;
   if (notify) client.send("kbd.close", { kbd_session: kbd.session });
   kbd.session = null;
@@ -761,7 +763,12 @@ const METHOD_TEXT = { network_text: "TV keyboard", hid_typing: "USB keyboard", u
 client.on("kbd", (b) => {
   if (b.open === false) {
     $("#kbd-pill").hidden = true;
-    if (kbd.open && b.trigger === "tv") { kbd.open = false; kbd.session = null; closeSheets(); toast("The TV closed its keyboard."); }
+    if (kbd.open && b.trigger === "tv") {
+      // While our text is being sent, this is the TV taking it and closing its field (imeDone).
+      const tookOurText = kbd.finishing;
+      kbd.open = false; kbd.session = null; closeSheets();
+      if (!tookOurText) toast("The TV closed its keyboard.");
+    }
     return;
   }
   kbd.session = b.kbd_session ?? kbd.session;
@@ -779,9 +786,13 @@ client.on("kbd", (b) => {
   const inp = $("#kbd-input");
   const max = kbd.constraints && kbd.constraints.max_len;
   if (max) inp.maxLength = max; else inp.removeAttribute("maxlength");
-  $("#kbd-method").textContent = `${METHOD_TEXT[b.method] || b.method || ""}${b.reason ? ` · ${b.reason}` : ""}`;
+  const when = b.method === "network_text" ? " · goes to the TV when you tap Enter or Done" : "";
+  inp.placeholder = sendsLiveText(b.method) ? "Text appears on the TV as you type" : "Type here, then tap Enter";
+  $("#kbd-method").textContent = `${METHOD_TEXT[b.method] || b.method || ""}${b.reason ? ` · ${b.reason}` : ""}${when}`;
   $("#kbd-clear").hidden = b.method !== "hid_typing";
-  $("#kbd-submit").disabled = b.method === "unsupported";
+  $("#kbd-submit").disabled = b.method === "unsupported" || kbd.finishing;
+  // Text typed before the hub named a live method (USB keyboard) goes now.
+  if (sendsLiveText(b.method) && inp.value !== kbd.lastSent) flushText(false);
 });
 
 function charsetOk(text) {
@@ -792,11 +803,14 @@ function charsetOk(text) {
   return true;
 }
 
-function flushText(submit) {
+// Sends the field as one revision. Returns a promise: did the hub take it (false on failure)?
+// `final` = the user finished (Enter or Done); without it only live methods send (sendsLiveText).
+function flushText(submit, { final = false } = {}) {
   clearTimeout(kbd.debounce);
+  if (!submit && !final && !sendsLiveText(kbd.method)) return Promise.resolve(true);
   const text = $("#kbd-input").value;
-  if (!submit && text === kbd.lastSent && !kbd.clearFirst) return;
-  if (!charsetOk(text)) { $("#kbd-status").textContent = "Some characters can't be typed on the TV."; return; }
+  if (!submit && text === kbd.lastSent && !kbd.clearFirst) return Promise.resolve(true);
+  if (!charsetOk(text)) { $("#kbd-status").textContent = "Some characters can't be typed on the TV."; return Promise.resolve(false); }
   kbd.rev++;
   kbd.lastSent = text;
   const body = {
@@ -806,13 +820,39 @@ function flushText(submit) {
   kbd.clearFirst = false;
   const rev = kbd.rev;
   const r = client.request("cmd.text", body);
-  r.done.then((m) => {
-    if (rev !== kbd.rev && !submit) return;
+  // A result for a sheet that's already closed goes to a toast, so a failure is never lost.
+  const show = (msg, tone = "") => { if (kbd.open) $("#kbd-status").textContent = msg; else if (msg) toast(msg, tone); };
+  return r.done.then((m) => {
     const { typed, of, status } = m.body;
-    if (typeof typed === "number" && typeof of === "number" && typed < of) $("#kbd-status").textContent = `Typed ${typed} of ${of}`;
-    else if (status === "failed" || status === "unsupported") $("#kbd-status").textContent = outcomeLabel(status).text;
-    else $("#kbd-status").textContent = submit ? "Sent" : "";
-  }).catch((err) => { $("#kbd-status").textContent = errorText({ code: err.code }); });
+    const failed = status === "failed" || status === "unsupported";
+    if (rev !== kbd.rev && !submit && !final) return !failed;
+    if (failed) show(textFailureText(m.body), "bad");      // before "Typed 0 of n": the hub says why
+    else if (typeof typed === "number" && typeof of === "number" && typed < of) show(`Typed ${typed} of ${of}`, "warn");
+    else if (kbd.open) show(submit ? "Sent" : "");
+    return !failed;
+  }).catch((err) => { show(errorText({ code: err.code }), "bad"); return false; });
+}
+
+// Enter (submit) or Done. Live methods already typed everything: send Enter if asked, then close.
+// The TV keyboard gets the whole text once; the sheet (and the text) stay until the TV took it,
+// so a "TV keyboard isn't open" answer can be fixed on the TV and sent again.
+function finishTyping(submit) {
+  if (kbd.finishing) return;
+  if (sendsLiveText(kbd.method) || kbd.method === "unsupported") {
+    if (submit) flushText(true);
+    closeKeyboard();
+    return;
+  }
+  const text = $("#kbd-input").value;
+  if (!submit && (text === "" || text === kbd.lastSent)) { closeKeyboard(); return; }
+  kbd.finishing = true;
+  $("#kbd-submit").disabled = true;
+  $("#kbd-status").textContent = "Sending…";
+  flushText(submit, { final: true }).then((ok) => {
+    kbd.finishing = false;
+    $("#kbd-submit").disabled = false;
+    if (ok) closeKeyboard();
+  });
 }
 
 function initKeyboard() {
@@ -821,9 +861,9 @@ function initKeyboard() {
     clearTimeout(kbd.debounce);
     kbd.debounce = setTimeout(() => flushText(false), 50);
   });
-  $("#kbd-form").addEventListener("submit", (e) => { e.preventDefault(); flushText(true); closeKeyboard(); });
-  $("#kbd-submit").addEventListener("click", () => { flushText(true); closeKeyboard(); });
-  $("#kbd-close").addEventListener("click", () => closeKeyboard());
+  $("#kbd-form").addEventListener("submit", (e) => { e.preventDefault(); finishTyping(true); });
+  $("#kbd-submit").addEventListener("click", () => finishTyping(true));
+  $("#kbd-close").addEventListener("click", () => finishTyping(false));
   $("#kbd-clear").addEventListener("click", () => { kbd.clearFirst = true; flushText(false); });
   $("#kbd-secret").addEventListener("change", (e) => {
     inp.type = e.target.checked ? "password" : "text";
