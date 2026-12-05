@@ -33,7 +33,7 @@ object AiWake {
     /** RemoteBrain's `ai` state when no AI manager is configured (the model is assumed always on). */
     const val NONE = "none"
 
-    private const val WAKING = "The AI is waking up (about a minute). Simple commands like \"open netflix\" work now."
+    private const val WAKING = "The AI is waking up (a couple of minutes). Simple commands like \"open netflix\" work now."
 
     /** Shown instead of [UNREACHABLE_MESSAGE] when no model answered and the brain just asked the
      *  AI machine to start it, keyed by the state wake() returned. Same text as the hub. */

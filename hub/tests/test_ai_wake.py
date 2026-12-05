@@ -291,7 +291,7 @@ async def test_tier2_says_what_the_ai_is_doing(tmp_path, state):
 
 async def test_tier2_messages_exact_text():
     assert MESSAGES["starting"] == MESSAGES["off"] == (
-        'The AI is waking up (about a minute). Simple commands like "open netflix" work now.')
+        'The AI is waking up (a couple of minutes). Simple commands like "open netflix" work now.')
     assert MESSAGES["ready"] == "The AI just became ready. Please try again."
     assert MESSAGES["failed"] == 'The AI couldn\'t start. Simple commands like "open netflix" still work.'
     assert MESSAGES["unreachable"] == (

@@ -264,7 +264,7 @@ With `aiWakeUrl` set too, the brain behaves like the hub with `[ai.wake]` (deplo
   `scenePhase` changes.
 - If a request needed the AI and no model answered, the brain asks the manager to start it, and
   the outcome's `detail` says what is happening, with the hub's exact text (`ai.AiWake.MESSAGES`):
-  "The AI is waking up (about a minute). Simple commands like "open netflix" work now.", "The AI
+  "The AI is waking up (a couple of minutes). Simple commands like "open netflix" work now.", "The AI
   just became ready. Please try again.", "The AI couldn't start. …", or "The AI computer is off or
   offline. …". Tier 1 phrases never depend on it.
 
