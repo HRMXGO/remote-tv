@@ -166,7 +166,7 @@ If neither machine answers, free-form sentences show "AI unavailable"; simple ph
 Optional fallback on this Mac: `ollama serve`, `ollama pull inkling-2-mini`, then uncomment the
 `mac-ollama` block in `hub/config.toml`.
 
-## D) Troubleshooting: the 8 most likely problems
+## D) Troubleshooting: the 9 most likely problems
 
 1. **The iPhone can't open the page.**
    - The phone must be on the same Wi-Fi as the Mac or Pi. Use the exact address from the
@@ -209,6 +209,12 @@ Optional fallback on this Mac: `ollama serve`, `ollama pull inkling-2-mini`, the
    - "I couldn't turn that into a safe action" means the AI isn't set up or reachable (see C).
      Simple phrases work without it.
    - Voice not available: install the certificate (A14), or use the keyboard's microphone key.
+
+9. **The Apps tab is empty or short for the first ~30 seconds.** Newer Samsung sets (2020 on)
+   don't hand out their app list, so the hub asks about each known app one at a time. A 2020
+   TU7000 answers each question in about 1.5 s, so the list takes about 25 s after the hub
+   starts. The Terminal then shows `app list: N apps in T s: ...`. If it shows
+   `list_apps failed`, the TV stopped answering: check it is on, then type `tv` and press Enter.
 
 Still stuck? The hub's messages are in the Terminal (Pi: `journalctl -u rtv-brain -n 200`).
 Problems with the demo (`dev_up.sh`) are logged in `.dev/logs/`.
