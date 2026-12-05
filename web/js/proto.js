@@ -187,6 +187,25 @@ export function errorText(body = {}) {
   return base;
 }
 
+// ---- Keyboard to the TV (6.9) ----
+// Live typing (a revision ~50 ms after each change) only with the gadget's USB keyboard. The TV's
+// own keyboard (network_text) commits text at once and closes on some sets (2020 TU7000: imeDone),
+// so the first letter would end the entry: there the whole text goes once, when the user finishes.
+// Until the hub says which method is in force, nothing is sent live either.
+export function sendsLiveText(method) {
+  return method === "hid_typing";
+}
+
+// What to show when cmd.text didn't work: the hub's own explanation when the TV keyboard isn't
+// open (it says how to fix it), otherwise the plain outcome label.
+export function textFailureText(body = {}) {
+  const detail = typeof body.detail === "string" ? body.detail : "";
+  if (detail && ((body.data && body.data.ime_open === false) || detail.startsWith("The TV keyboard isn't open"))) {
+    return detail;
+  }
+  return outcomeLabel(body.status).text;
+}
+
 // Silent errors: an expired key press is dropped without telling the user (8.2).
 export function isSilentError(t, body = {}) {
   return body.code === "E_EXPIRED" && (t === "cmd.key" || t === "cmd.pointer");

@@ -53,8 +53,15 @@ A plain HTML/CSS/JS app with ES modules and no build step, served by the hub at 
   - `nl.ask` sends the chosen option back as a new request, as HUB_API says.
   - "Cancel request" sends `nl.cancel`.
 - **Keyboard to TV** (3.3, 6.9):
-  - `kbd.open` → `kbd.state`. Each edit sends the whole field as `cmd.text` with an increasing
-    `rev`, debounced by 50 ms. Enter sends `submit:true` and closes the keyboard (`kbd.close`).
+  - `kbd.open` → `kbd.state`. With the USB keyboard (`hid_typing`), each edit sends the whole
+    field as `cmd.text` with an increasing `rev`, debounced by 50 ms. Enter sends `submit:true` and
+    closes the keyboard (`kbd.close`).
+  - With the TV keyboard (`network_text`), and until the hub names the method, nothing is sent
+    while typing: some TVs (2020 TU7000) commit text at once and close their keyboard, so the
+    first letter would end the entry. Enter (`submit:true`) or Done (`submit:false`) sends the whole
+    text once. The sheet and the text stay until the hub answers; a failure shows the hub's
+    `detail` ("The TV keyboard isn't open. …") so it can be fixed on the TV and sent again.
+    Dismissing the sheet sends nothing. Check: `web/dev/e2e_kbd.mjs` against `web/dev/mockhub.py`.
   - Method control (Auto / TV keyboard / USB keyboard) → `kbd.set_method`.
   - A "Hide text" switch sets `secret:true`, and a field-type selector (user name, email, password,
     one-time code) drives iOS AutoFill.

@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import {
   appName, inputsFromCaps, ulid, HubClock, envelope, parseMessage, isTerminal, normalizeState, volumeIsAbsolute, outcomeLabel,
   errorText, isSilentError, parsePairInput, pairFromLocation, extractApps, classifyGesture, ttlFor, describeTool,
+  sendsLiveText, textFailureText,
 } from "../js/proto.js";
 
 test("ulid is 26 Crockford chars and time-sortable", () => {
@@ -115,4 +116,23 @@ test("app names and inputs from caps", () => {
   assert.equal(appName(null, []), null);
   assert.deepEqual(inputsFromCaps({ inputs: [{ port: "HDMI1", label: "PlayStation" }] }), [{ port: "HDMI1", label: "PlayStation" }]);
   assert.equal(inputsFromCaps({}).length, 5);
+});
+
+test("keyboard: live typing only with the USB keyboard; the TV keyboard gets the text once", () => {
+  assert.equal(sendsLiveText("hid_typing"), true);
+  assert.equal(sendsLiveText("network_text"), false);   // the TV commits at once (imeDone)
+  assert.equal(sendsLiveText(null), false);             // until the hub names the method
+  assert.equal(sendsLiveText(undefined), false);
+  assert.equal(sendsLiveText("unsupported"), false);
+});
+
+test("keyboard: a closed TV keyboard shows the hub's explanation", () => {
+  const detail = "The TV keyboard isn't open. Open a search box on the TV first; if one is already open, "
+    + "close it and open it again. Apps with their own keyboard, like YouTube and Netflix, can't take phone typing.";
+  const body = { status: "failed", channel: "samsung_ws", detail, data: { delivered: false, method: "network_text", ime_open: false } };
+  assert.equal(textFailureText(body), detail);
+  assert.equal(textFailureText({ status: "failed", detail }), detail);           // secret: the hub drops `data`
+  assert.equal(textFailureText({ status: "failed", detail: "not connected", data: { delivered: false } }), "Failed");
+  assert.equal(textFailureText({ status: "unsupported", detail: "" }), "Not supported");
+  assert.equal(textFailureText({}), "Unknown");
 });
