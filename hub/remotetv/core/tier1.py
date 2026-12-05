@@ -117,6 +117,20 @@ _MEDIA = {
 }
 
 
+# The TV's own tuner (router source "TV", sent as KEY_TV). Configured input names win over these;
+# a bare "tv" stays ambiguous (power? input?) and is left to Tier 2.
+_TUNER = {"tv", "live tv", "tv tuner", "tuner", "antenna", "regular tv", "normal tv", "broadcast tv",
+          "over the air"}
+
+
+def _is_tuner(target: str) -> bool:
+    return target.strip().removeprefix("the ").strip() in _TUNER
+
+
+def _tuner_match() -> Match:
+    return Match("tools", [ToolCall("switch_input", {"source": "TV"})], "Switch to live TV")
+
+
 def match(raw: str, ctx: Tier1Context) -> Match | None:
     t = normalize(raw)
     if not t:
@@ -221,13 +235,15 @@ def match(raw: str, ctx: Tier1Context) -> Match | None:
         return Match("state_question", [ToolCall("get_state", {})], "Report what the hub knows")
 
     # --- inputs ---------------------------------------------------------------
-    m = re.fullmatch(r"(?:switch|change|go|turn|set)(?: input| source)? to (.+)|(?:input|source) (.+)|(hdmi ?\d)", t)
+    m = re.fullmatch(r"(?:switch|change|go|turn|set)(?: back)?(?: input| source)? to (.+)|(?:input|source) (.+)|(hdmi ?\d)", t)
     if m:
         target = (m.group(1) or m.group(2) or m.group(3)).strip()
         target = re.sub(r"^(?:input|source)\s+", "", target)
         port = resolve_name(target, ctx.inputs)
         if port:
             return Match("tools", [ToolCall("switch_input", {"source": port})], f"Switch to {target}")
+        if _is_tuner(target):
+            return _tuner_match()
         hm = re.fullmatch(r"hdmi ?(\d)", target)
         if hm:
             p = f"HDMI{hm.group(1)}"
@@ -239,15 +255,20 @@ def match(raw: str, ctx: Tier1Context) -> Match | None:
         return None
 
     # --- apps -------------------------------------------------------------------
-    m = re.fullmatch(r"(?:open|launch|start|run|go to|put on|watch|show me|show|play)(?: up)? (.+?)(?: app)?", t)
+    m = re.fullmatch(r"(open|launch|start|run|go to|put on|watch|show me|show|play)(?: up)? (.+?)(?: app)?", t)
     if m:
-        app_id = resolve_name(m.group(1), ctx.apps)
+        app_id = resolve_name(m.group(2), ctx.apps)
         if app_id:
             return Match("tools", [ToolCall("launch_app", {"app": app_id, "content": None})],
-                         f"Open {ctx.app_names.get(app_id, m.group(1))}")
+                         f"Open {ctx.app_names.get(app_id, m.group(2))}")
+        # "start/run/play the tv" could mean power: only these verbs mean the tuner
+        if m.group(1) in ("open", "go to", "put on", "watch", "show me", "show") and _is_tuner(m.group(2)):
+            return _tuner_match()
         return None
     app_id = ctx.apps.get(t) or ctx.apps.get(t.removesuffix(" app"))
     if app_id:
         return Match("tools", [ToolCall("launch_app", {"app": app_id, "content": None})],
                      f"Open {ctx.app_names.get(app_id, t)}")
+    if t not in ("tv", "the tv") and _is_tuner(t):     # "live tv", "antenna"
+        return _tuner_match()
     return None
