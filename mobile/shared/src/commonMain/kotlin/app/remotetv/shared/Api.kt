@@ -28,6 +28,20 @@ data class BrainConfig(
     val wakeTimeoutMs: Long = 10_000,
     /** UI-ready wait after power-on (ms). */
     val uiReadyMs: Long = 5_000,
+    /** "Power mode": Inkling-2-Mini on a home GPU machine, an OpenAI-compatible server over
+     *  Tailscale or the LAN, e.g. "http://100.x.y.z:8000/v1". Tried before the on-device models.
+     *  null = on-device models only. */
+    val powerModelUrl: String? = null,
+    val powerModelId: String = "inkling-2-mini",
+    /** Per-request limit for the power model (ms), within [planDeadlineMs]. */
+    val powerModelTimeoutMs: Long = 7_000,
+    /** That machine's AI manager (deploy/spark), e.g. "http://100.x.y.z:8090": it loads the model
+     *  when the remote opens and unloads it when idle. null = the model is assumed always on. */
+    val aiWakeUrl: String? = null,
+    /** While the app is in the foreground, wake the AI manager this often (ms). */
+    val aiKeepaliveMs: Long = 300_000,
+    val aiWakeTimeoutMs: Long = 3_000,
+    val aiActiveWindowMs: Long = 1_800_000, // keepalives stop this long after the last command
 ) {
     // Swift-friendly builders (Kotlin/Native exports no default arguments).
     fun withTv(host: String?, mac: String?): BrainConfig = copy(tvHost = host, tvMac = mac)
@@ -39,6 +53,9 @@ data class BrainConfig(
     fun withInputs(inputs: List<InputPort>): BrainConfig = copy(inputs = inputs)
     fun withAudioOutput(output: String): BrainConfig = copy(audioOutput = output)
     fun withLanding(landing: String): BrainConfig = copy(landing = landing)
+    /** Power mode on (both URLs) or off (nulls); see [powerModelUrl] and [aiWakeUrl]. */
+    fun withPowerMode(modelUrl: String?, wakeUrl: String?): BrainConfig =
+        copy(powerModelUrl = modelUrl, aiWakeUrl = wakeUrl)
 
     companion object {
         fun defaults(): BrainConfig = BrainConfig()
@@ -87,6 +104,11 @@ data class TvSnapshot(
     val tv: LinkState = LinkState.ABSENT,
     val gadget: LinkState = LinkState.ABSENT,
     val running: String? = null,
+    /** Power-mode AI on the home GPU machine (AI on demand): "ready", "starting" (loading, about a
+     *  minute), "off" (asleep; also until the AI manager first answers), "failed" (couldn't start),
+     *  "unreachable" (machine off or offline), or "none" (no AI manager configured). Simple
+     *  commands (Tier 1) never depend on it. Same values as the hub's state `ai`. */
+    val ai: String = "none",
 )
 
 data class BrainCaps(

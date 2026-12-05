@@ -24,8 +24,10 @@ class RemoteBrain(
 ) {
     constructor(config: BrainConfig, store: KeyValueStore, models: List<LocalModel>)  // Swift-friendly
     // lifecycle
-    suspend fun start()                    // connects TV (may show Allow on TV) + gadget in background
+    suspend fun start()                    // connects TV (may show Allow on TV) + gadget in background;
+                                           // with power mode + AI manager, also wakes the model once
     suspend fun stop()
+    fun setForeground(foreground: Boolean) // remote on screen or not: drives the AI-on-demand keepalive (§8)
 
     // observable state (Android: collect flows; iOS: use the watch* callbacks below)
     val state: StateFlow<TvSnapshot>
@@ -87,7 +89,7 @@ planner. `Outcome.prompt` is only set when a nested question could not be asked 
 
 Swift: Kotlin/Native exports no default arguments, so build configs with
 `BrainConfig.companion.defaults().withTv(host:mac:).withGadget(host:port:pinSha256:).withInputs(inputs:)`
-(also `withTvPorts`, `withTvName`, `withAudioOutput`, `withLanding`). Public suspend funs are
+(also `withTvPorts`, `withTvName`, `withAudioOutput`, `withLanding`, `withPowerMode`). Public suspend funs are
 `@Throws(Exception::class)`; suspend calls are allowed from any thread.
 
 ```kotlin
@@ -108,6 +110,14 @@ data class BrainConfig(
     val keyIntervalMs: Long = 150,         // key pacing
     val wakeTimeoutMs: Long = 10_000,      // power-on evidence wait
     val uiReadyMs: Long = 5_000,           // wait after the TV answers, before landing
+    // power mode and AI on demand (§8); withPowerMode(modelUrl, wakeUrl) for Swift
+    val powerModelUrl: String? = null,     // e.g. "http://100.x.y.z:8000/v1"; null = on-device models only
+    val powerModelId: String = "inkling-2-mini",
+    val powerModelTimeoutMs: Long = 7_000, // per request, within planDeadlineMs
+    val aiWakeUrl: String? = null,         // the machine's AI manager, e.g. "http://100.x.y.z:8090"
+    val aiKeepaliveMs: Long = 300_000,     // wake this often while the remote is in use
+    val aiWakeTimeoutMs: Long = 3_000,
+    val aiActiveWindowMs: Long = 1_800_000,// "in use" = a command in the last 30 min
 )
 
 interface KeyValueStore {                  // implement with EncryptedSharedPreferences / Keychain
@@ -175,6 +185,7 @@ data class TvSnapshot(
     val tv: LinkState,              // TV WebSocket link
     val gadget: LinkState,          // executor link
     val running: String?,           // utterance of the running NL sequence, else null
+    val ai: String,                 // power-mode AI (§8): ready | starting | off | failed | unreachable | none
 )
 enum class LinkState { ABSENT, CONNECTING, NEEDS_PAIRING, CONNECTED, UNREACHABLE, DENIED }
 // tv: ABSENT = no tvHost; NEEDS_PAIRING = no token / waiting for Allow / token revoked;
@@ -232,6 +243,34 @@ through validation (6.10) and the risk policy (6.11); an invalid reply gets one 
 (`repairError` set), then the next model is tried; if none succeeds the outcome is
 `FAILED` "I couldn't turn that into a safe action". Tier 1 always runs first and needs no model.
 
+## 8. Power mode and AI on demand
+
+"Power mode" (addendum 01) is Inkling-2-Mini on a home GPU machine (the DGX Spark), an
+OpenAI-compatible server over Tailscale or the LAN. With `powerModelUrl` set, the brain puts
+`ai.OpenAiCompatModel` (name `"power"`) first in the model chain, before the on-device models.
+It sends the same request as the hub's `dgx-spark` provider: native tools, thinking off.
+
+With `aiWakeUrl` set too, the brain behaves like the hub with `[ai.wake]` (deploy/spark/README.md):
+
+- `start()` wakes the AI manager once ("the remote opened").
+- `setForeground(true)` wakes it now. After that it wakes every `aiKeepaliveMs` (5 min), but only
+  while the remote is in use, meaning a command (`key`, `keyDown`, `pointer`, `tool`, `text`,
+  `request`, `answer`) in the last `aiActiveWindowMs` (30 min). This is the owner's "only while
+  used" policy, the same as the hub's. A remote left on screen and unused only checks `/status`,
+  so the machine can unload the model after its own idle time (30 min) and `TvSnapshot.ai` shows
+  `"off"`. The first command after a quiet spell wakes it right away. While the model loads, the
+  brain checks `/status` every 5 s, so `ai` turns `"ready"` soon. `setForeground(false)` sends
+  nothing. Android: call it from the activity's `onStart`/`onStop`. iOS: call it from
+  `scenePhase` changes.
+- If a request needed the AI and no model answered, the brain asks the manager to start it, and
+  the outcome's `detail` says what is happening, with the hub's exact text (`ai.AiWake.MESSAGES`):
+  "The AI is waking up (about a minute). Simple commands like "open netflix" work now.", "The AI
+  just became ready. Please try again.", "The AI couldn't start. …", or "The AI computer is off or
+  offline. …". Tier 1 phrases never depend on it.
+
+The connection is plain HTTP to the machine's Tailscale address. Android already permits cleartext
+(`network_security_config`). iOS may need an ATS exception for it.
+
 ## 7. Lower-level pieces (public, for tests and advanced use)
 
 - `core.Tier1.match(text, Tier1Context): Tier1Match?` (alias `parse`) — fast-path grammar, 100 % parity
@@ -249,6 +288,11 @@ through validation (6.10) and the risk policy (6.11); an invalid reply gets one 
 - `core.FakeTv`, `core.FakeExecutor` — in-memory stand-ins for previews, UI tests and a demo mode.
 
 ## Changes
+
+v1.1 → v1.2 (2026-12-05, AI-on-demand lane), additive only:
+- Added: `BrainConfig.powerModelUrl/powerModelId/powerModelTimeoutMs/aiWakeUrl/aiKeepaliveMs/aiWakeTimeoutMs/aiActiveWindowMs`
+  and `withPowerMode()`; `RemoteBrain.setForeground()`; `TvSnapshot.ai`; `ai.OpenAiCompatModel`,
+  `ai.AiWaker`, `ai.AiWake`; `LocalPlanner(waker)`. See §8.
 
 v1 → v1.1 (2026-12-05, shared-core lane):
 - **[semantics]** `answer()` returns the final `Outcome` of the request that asked; `request()` stays
