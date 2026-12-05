@@ -10,9 +10,15 @@ import app.remotetv.shared.isNull
 import app.remotetv.shared.jsonOf
 import app.remotetv.shared.monoMs
 import app.remotetv.shared.str
+import app.remotetv.shared.tv.TvCatalog
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.async
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -65,26 +71,48 @@ class ExecContext(
     }
 }
 
-/** App catalog: driver list + config entries + aliases (entity resolver input). */
-class Catalog(cfg: CoreConfig) {
+/** App catalog: driver list + config entries + aliases (entity resolver input).
+ *  The shared refresh runs in [scope]; null = the first caller's context, detached from its Job. */
+class Catalog(cfg: CoreConfig, private val scope: CoroutineScope? = null) {
     var apps: MutableList<AppInfo> = cfg.apps.map { AppInfo(it.id, it.name) }.toMutableList()
     val aliases: MutableMap<String, String> = mutableMapOf<String, String>().apply {
         for (a in cfg.apps) for (al in a.aliases) put(al.lowercase(), a.id)
     }
     var loaded = false
+    private var refreshing: Deferred<Unit>? = null
 
+    /** Single-flight: concurrent callers (warm-up, apps(), the list_apps tool) share one driver
+     *  listing instead of stacking requests on a TV that answers them one at a time. A cancelled
+     *  caller stops waiting; the shared listing keeps running. */
     suspend fun refresh(driver: TvDriver) {
+        val task = refreshing?.takeUnless { it.isCompleted }
+            ?: (scope ?: CoroutineScope(currentCoroutineContext().minusKey(Job)))
+                .async { refreshNow(driver) }.also { refreshing = it }
+        task.await()
+    }
+
+    private suspend fun refreshNow(driver: TvDriver) {
         val listed = try {
-            withTimeout(5_000) { driver.listApps() }
+            withTimeout(REFRESH_TIMEOUT_MS) { driver.listApps() }
         } catch (e: CancellationException) {
             if (e is TimeoutCancellationException) emptyList() else throw e
         } catch (e: Exception) { emptyList() }
         if (listed.isNotEmpty()) {
             val known = apps.map { it.appId }.toMutableSet()
             for (a in listed) if (known.add(a.appId)) apps.add(a)
+            addCatalogAliases(known)
             loaded = true
         }
         if (apps.isEmpty()) apps = DEFAULT_APPS.toMutableList()
+    }
+
+    /** Spoken aliases ("amazon", "hbo") from the Samsung catalog, for installed apps only.
+     *  Config aliases win over catalog ones. */
+    private fun addCatalogAliases(installed: Set<String>) {
+        for (e in TvCatalog.CATALOG) {
+            val id = e.ids.firstOrNull { it in installed } ?: continue
+            for (al in e.aliases) aliases.getOrPut(al.lowercase()) { id }
+        }
     }
 
     fun table(): Map<String, String> = buildMap {
@@ -98,6 +126,9 @@ class Catalog(cfg: CoreConfig) {
     fun resolve(app: String?): String? = if (app == null) null else Tier1.resolveName(app, table())
 
     companion object {
+        /** A real TV can take ~25 s to list apps (catalog probe at ~1.5 s per app, see SamsungTv). */
+        const val REFRESH_TIMEOUT_MS = 60_000L
+
         /** Well-known Samsung app ids [U] (hub/remotetv/core/fakes.py). */
         val DEFAULT_APPS = listOf(
             AppInfo("3201907018807", "Netflix"), AppInfo("111299001912", "YouTube"),

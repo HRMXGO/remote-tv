@@ -16,17 +16,13 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.cancel
-import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
-import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlin.io.encoding.Base64
@@ -272,27 +268,53 @@ class SamsungTv(
                 apps.add(AppInfo(id, o["name"].str?.takeIf { n -> n.isNotEmpty() } ?: id))
             }
         }
-        if (apps.isEmpty()) apps.addAll(probeCatalog())
-        if (apps.isNotEmpty()) appsCache = apps.toList()
+        var complete = true
+        if (apps.isEmpty()) probeCatalog().let { (found, done) -> apps.addAll(found); complete = done }
+        if (apps.isNotEmpty() && complete) appsCache = apps.toList()
         apps.toList()
     }
 
-    private suspend fun probeCatalog(): List<AppInfo> = coroutineScope {
-        val sem = Semaphore(8)
-        val cands = TvCatalog.allCandidateIds()
-        val found = cands.map { (id, name) ->
-            async {
-                sem.withPermit {
-                    val st = try { rest.appStatus(id) } catch (e: TvUnreachable) { return@withPermit null }
-                        catch (e: TvHttpError) { return@withPermit null }
-                    if (st == null) null else AppInfo(id, st["name"].str?.takeIf { it.isNotEmpty() } ?: name)
+    /**
+     * Probe the known catalog by REST app status, one request at a time.
+     *
+     * Real sets answer GET applications/<id> slowly and serially (2020 TU7000: ~1.5 s each; three in
+     * parallel took 1.5 / 4.6 / 4.6 s), so parallel probing only adds timeouts. The first installed
+     * candidate id per app wins and its other ids are skipped. Returns (apps, complete); an incomplete
+     * list (the TV stopped answering) is not cached.
+     */
+    private suspend fun probeCatalog(): Pair<List<AppInfo>, Boolean> {
+        val out = mutableListOf<AppInfo>()
+        var misses = 0
+        for (entry in TvCatalog.CATALOG) {
+            for (id in entry.ids) {
+                var answered = false
+                var st: JsonObject? = null
+                for (attempt in 0 until PROBE_ATTEMPTS) {
+                    try {
+                        st = rest.appStatus(id)
+                        answered = true
+                        break
+                    } catch (e: TvHttpError) {
+                        answered = true          // the TV answered (an error is not "installed")
+                        break
+                    } catch (e: TvUnreachable) {
+                        if (attempt + 1 < PROBE_ATTEMPTS) delay(PROBE_RETRY_MS)
+                    }
+                }
+                if (!answered) {
+                    if (++misses >= PROBE_GIVE_UP_AFTER) return out to false   // the TV went away
+                    continue
+                }
+                misses = 0
+                if (st != null) {
+                    // the catalog name, not the TV's ("Spotify - Music and Podcasts"): it is what
+                    // people say, and the entity resolver matches it
+                    out.add(AppInfo(id, entry.name))
+                    break                        // first installed candidate id per name wins
                 }
             }
-        }.awaitAll()
-        val seen = mutableSetOf<String>()
-        val out = mutableListOf<AppInfo>()
-        for ((a, c) in found.zip(cands)) if (a != null && seen.add(c.second)) out.add(a)
-        out
+        }
+        return out to true
     }
 
     // ------------------------------------------------------------------ text
@@ -491,7 +513,8 @@ class SamsungTv(
         }
         val ll = lastLaunched
         if (power == "on" && ll != null) {
-            val s = appStatusImpl(ll)
+            // bounded: a slow app status (e.g. queued behind a catalog probe) leaves only the app unknown
+            val s = withTimeoutOrNull(STATE_APP_CHECK_MS) { appStatusImpl(ll) }
             if (s != null && s["visible"].bool == true) { app = ll; ev["app"] = "strong" }
         }
         return TVState(power = power, volume = volume, muted = muted, app = app, evidence = ev)
@@ -501,6 +524,13 @@ class SamsungTv(
         val VALID_PRESS = setOf("Click", "Press", "Release")
         /** An unreachable->answering transition this soon after WoL is "strong" evidence. */
         const val WAKE_WINDOW_MS = 120_000L
+        /** getState's app check; the brain's state poll allows 4 s in all. */
+        const val STATE_APP_CHECK_MS = 2000L
+        /** App-status attempts per candidate id, on a dropped or timed-out request. */
+        const val PROBE_ATTEMPTS = 2
+        const val PROBE_RETRY_MS = 500L
+        /** Consecutive unanswered ids: the TV went away, stop probing. */
+        const val PROBE_GIVE_UP_AFTER = 3
 
         private fun r(name: String, args: JsonObject, status: Status, channel: String?, detail: String = "",
                       vararg data: Pair<String, Any?>): StepResult =

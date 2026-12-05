@@ -1,11 +1,24 @@
 package app.remotetv.shared.tv
 
+import app.remotetv.shared.AppInfo
 import app.remotetv.shared.MemoryStore
 import app.remotetv.shared.Status
 import app.remotetv.shared.bool
 import app.remotetv.shared.int
 import app.remotetv.shared.str
 import app.remotetv.shared.testutil.SimProcess
+import com.sun.net.httpserver.HttpServer
+import io.ktor.client.HttpClient
+import io.ktor.client.call.HttpClientCall
+import io.ktor.client.plugins.HttpSend
+import io.ktor.client.plugins.plugin
+import io.ktor.http.HttpMethod
+import java.io.IOException
+import java.net.InetSocketAddress
+import java.util.Collections
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
@@ -34,20 +47,33 @@ class SamsungTvSimTest {
     private fun withSim(simArgs: List<String> = emptyList(), tls: Boolean = true,
                         cfg: (TvConfig) -> TvConfig = { it.copy(keyIntervalMs = 40) },
                         connect: Boolean = true,
+                        http: HttpClient? = null,
                         body: suspend (SimProcess, SamsungTv, MemoryStore) -> Unit) {
         SimProcess.start(simArgs + (if (tls) emptyList() else listOf("--no-tls"))).use { sim ->
             val store = MemoryStore()
-            val tv = SamsungTv(cfg(TvConfig.forSim(sim.portBase, tls = tls)), store)
+            val tv = SamsungTv(cfg(TvConfig.forSim(sim.portBase, tls = tls)), store, http)
             runBlocking {
                 try {
                     if (connect) tv.connect()
                     body(sim, tv, store)
                 } finally {
                     tv.close()
+                    http?.close()
                 }
             }
         }
     }
+
+    /** A TV client whose app-status requests (GET applications/<id>) go through [hook]
+     *  (the Kotlin side of the Python tests' monkeypatched `rest.app_status`). */
+    private fun appStatusClient(hook: suspend (appId: String, send: suspend () -> HttpClientCall) -> HttpClientCall): HttpClient =
+        createTvHttpClient { _, _ -> }.also { c ->
+            c.plugin(HttpSend).intercept { req ->
+                val url = req.url.buildString()
+                if (req.method == HttpMethod.Get && "/applications/" in url) hook(url.substringAfterLast('/')) { execute(req) }
+                else execute(req)
+            }
+        }
 
     @Test fun pairStoresTokenAndCertThenReconnectsWithoutPrompt() = withSim(connect = false) { sim, tv, store ->
         val states = mutableListOf<String>()
@@ -141,6 +167,101 @@ class SamsungTvSimTest {
         val apps = tv.listApps()
         assertTrue(apps.any { it.appId == YT }, "$apps")
         assertTrue(apps.any { it.appId == "3201907018807" })
+    }
+
+    /** Real TU7000: app status is ~1.5 s and serialized; probing in parallel only times out. */
+    @Test fun catalogProbeIsSerialAndSkipsAlternateIds() {
+        val calls = Collections.synchronizedList(mutableListOf<String>())
+        val active = AtomicInteger()
+        val peak = AtomicInteger()
+        val http = appStatusClient { id, send ->
+            calls += id
+            val now = active.incrementAndGet()
+            peak.updateAndGet { maxOf(it, now) }
+            try { delay(10); send() } finally { active.decrementAndGet() }
+        }
+        withSim(listOf("--no-installed-apps"), cfg = { it.copy(installedAppsTimeoutMs = 300) }, http = http) { _, tv, _ ->
+            val apps = tv.listApps()
+            assertEquals(1, peak.get())                              // one request at a time
+            assertFalse("11101200001" in calls)                      // Netflix found on its first id
+            assertTrue(apps.map { it.name }.containsAll(listOf("YouTube", "Netflix")), "$apps")
+            assertEquals(calls.size, calls.toSet().size)
+        }
+    }
+
+    @Test fun catalogProbeRetriesThenGivesUpWithoutCaching() {
+        val calls = Collections.synchronizedList(mutableListOf<String>())
+        val requests = AtomicInteger()
+        val droppedOnce = Collections.synchronizedSet(mutableSetOf<String>())
+        var flaky = true
+        val http = appStatusClient { id, send ->
+            requests.incrementAndGet()
+            if (!flaky) return@appStatusClient send()
+            calls += id
+            if (id == YT && droppedOnce.add(id)) throw IOException("dropped")   // one dropped reply: retried
+            if (calls.toSet().size > 3) throw IOException("timeout")            // then the TV goes away
+            send()
+        }
+        withSim(listOf("--no-installed-apps"), cfg = { it.copy(installedAppsTimeoutMs = 300) }, http = http) { _, tv, _ ->
+            val apps = tv.listApps()
+            assertEquals(listOf(YT, YT), calls.take(2))
+            assertTrue(apps.any { it.appId == YT }, "$apps")
+            assertTrue(calls.size <= 3 + 1 + SamsungTv.PROBE_GIVE_UP_AFTER * SamsungTv.PROBE_ATTEMPTS, "$calls")
+            flaky = false
+            val before = requests.get()
+            val again = tv.listApps()                                // partial list was not cached: full probe
+            assertTrue(requests.get() > before)
+            assertTrue(again.size > apps.size, "$again")
+            val after = requests.get()
+            assertEquals(again, tv.listApps())                       // the complete list is cached
+            assertEquals(after, requests.get())
+        }
+    }
+
+    /** App status stuck (e.g. queued behind a catalog probe): getState still reports power and volume,
+     *  with only the app unknown, inside the brain's 4 s poll budget. Timed rather than wrapped in
+     *  withTimeout, because net() turns an outer timeout into TvUnreachable (that would pass anyway). */
+    @Test fun slowAppStatusLeavesOnlyTheAppUnknown() {
+        val stuck = AtomicBoolean(false)
+        val http = appStatusClient { _, send -> if (stuck.get()) delay(10_000); send() }
+        withSim(http = http) { _, tv, _ ->
+            assertEquals(Status.VERIFIED, tv.launchApp(YT).status)
+            stuck.set(true)
+            val t0 = System.nanoTime()
+            val st = tv.getState()
+            val ms = (System.nanoTime() - t0) / 1_000_000
+            assertEquals("on", st.power)
+            assertNull(st.app)
+            assertNotNull(st.volume)
+            assertTrue(ms < SamsungTv.STATE_APP_CHECK_MS + 1000, "getState took $ms ms")
+        }
+    }
+
+    /** The TV's long names ("Spotify - Music and Podcasts") don't resolve; the catalog's do. Each
+     *  answer is slower than the general REST timeout but within the app-status one. */
+    @Test fun catalogProbeUsesCatalogNamesAndTheAppStatusTimeout(): Unit = runBlocking {
+        val spotify = "3201606009684"
+        val tubi = "3201504001965"
+        val tvNames = mapOf(spotify to "Spotify - Music and Podcasts", tubi to "Tubi - Free Movies ＆ TV")
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        server.createContext("/api/v2/applications/") { ex ->
+            val name = tvNames[ex.requestURI.path.substringAfterLast('/')]
+            if (name != null) Thread.sleep(300)
+            val body = (if (name == null) """{"code":404,"message":"Not found"}"""
+                else """{"id":"x","name":"$name","running":false,"visible":false}""").toByteArray()
+            ex.sendResponseHeaders(if (name == null) 404 else 200, body.size.toLong())
+            ex.responseBody.use { it.write(body) }
+        }
+        server.executor = Executors.newCachedThreadPool()
+        server.start()
+        val tv = SamsungTv(TvConfig(host = "127.0.0.1", restPort = server.address.port, wsPort = 1, restTimeoutMs = 100),
+            MemoryStore())
+        try {
+            assertEquals(listOf(AppInfo(spotify, "Spotify"), AppInfo(tubi, "Tubi")), tv.listApps())
+        } finally {
+            tv.close()
+            server.stop(0)
+        }
     }
 
     @Test fun volumeSetReadbackStepsAndMute() = withSim { _, tv, _ ->
