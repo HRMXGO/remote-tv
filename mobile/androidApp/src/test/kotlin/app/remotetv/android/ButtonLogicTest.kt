@@ -41,8 +41,14 @@ class ButtonLogicTest {
     @Test fun typesLiveOnlyWithTheGadgetKeyboard() {
         // The TV's own keyboard commits the first string it gets and closes (real TV, 2026-12-05),
         // so typing "l" would close the search box: send once on Submit instead.
-        assertFalse(ButtonLogic.typesLive(listOf("network_text")))
-        assertTrue(ButtonLogic.typesLive(listOf("network_text", "hid_typing")))
+        assertFalse(ButtonLogic.typesLive("network_text"))
+        assertFalse(ButtonLogic.typesLive(null))                // session not open yet
+        assertTrue(ButtonLogic.typesLive("hid_typing"))
+    }
+
+    @Test fun untypableCharactersAreNamed() {
+        assertEquals("", ButtonLogic.untypable("café", "any"))
+        assertEquals("é", ButtonLogic.untypable("café", "abcdef"))
     }
 
     @Test fun inputsRejectUnknownPorts() {

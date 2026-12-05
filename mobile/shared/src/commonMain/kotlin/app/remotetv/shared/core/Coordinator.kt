@@ -2,6 +2,7 @@ package app.remotetv.shared.core
 
 import app.remotetv.shared.AppInfo
 import app.remotetv.shared.BrainPrompt
+import app.remotetv.shared.KeyboardState
 import app.remotetv.shared.Outcome
 import app.remotetv.shared.Status
 import app.remotetv.shared.StepOutcome
@@ -20,6 +21,9 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.async
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -229,22 +233,41 @@ class Coordinator(
     // ---- text -------------------------------------------------------------------------
     private var textSession: KbdSession? = null
     private var textRev = 0
+    private val _keyboard = MutableStateFlow<KeyboardState?>(null)
+    /** The phone's keyboard session: null before the first one, then its latest state. */
+    val keyboard: StateFlow<KeyboardState?> = _keyboard.asStateFlow()
 
-    /** Send the whole field content (each revision replaces the last; plan 6.9). */
-    suspend fun text(text: String, submit: Boolean, clearFirst: Boolean = false): Outcome {
+    private fun session(): KbdSession = textSession?.takeIf { it.open } ?: kbd.open().also { textSession = it; textRev = 0 }
+    private fun publish(s: KbdSession): KeyboardState = kbd.state(s).also { _keyboard.value = it }
+
+    /** Send the whole field content (each revision replaces the last; plan 6.9). [secret] (a password
+     *  or PIN) keeps the text out of the outcome: input "<secret>", no detail echo, no counts. */
+    suspend fun text(text: String, submit: Boolean, clearFirst: Boolean = false, secret: Boolean = false): Outcome {
         val id = newId()
         val t0 = monoMs()
-        val s = textSession?.takeIf { it.open } ?: kbd.open().also { textSession = it; textRev = 0 }
+        val s = session()
+        s.secret = secret
+        publish(s)                               // StateFlow skips an unchanged state
         val res = try {
             kbd.applyRevision(s, textRev++, text, submit, clearFirst, ctx("tier0"))
         } catch (c: Cancelled) {
             StepResult(ToolCall("type_text"), Status.CANCELLED, null, "Cancelled")
         }
-        if (submit) { s.open = false; textSession = null }
-        return finish(outcome(id, "text", if (s.secret) "<secret>" else text, res, t0))
+        if (submit) { s.open = false; textSession = null; publish(s) }
+        val o = outcome(id, "text", if (secret) "<secret>" else text, res, t0)
+        return finish(if (secret) o.copy(data = JsonObject(emptyMap())) else o)
     }
 
-    fun closeKeyboard() { textSession?.open = false; textSession = null }
+    fun openKeyboard(): KeyboardState = publish(session())
+
+    /** "auto" | "network_text" | "hid_typing"; one that isn't available leaves the method and says why. */
+    fun setKeyboardMethod(method: String): KeyboardState = publish(kbd.setMethod(session(), method))
+
+    fun closeKeyboard(): KeyboardState? {
+        val s = textSession ?: return null
+        s.open = false; textSession = null
+        return publish(s)
+    }
 
     fun textMethods(): List<String> = kbd.available()
 

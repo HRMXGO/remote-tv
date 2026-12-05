@@ -13,6 +13,7 @@ import app.remotetv.android.discovery.TvDiscovery
 import app.remotetv.android.speech.HoldToTalk
 import app.remotetv.shared.AppInfo
 import app.remotetv.shared.BrainCaps
+import app.remotetv.shared.KeyboardState
 import app.remotetv.shared.BrainPrompt
 import app.remotetv.shared.LinkState
 import app.remotetv.shared.Outcome
@@ -133,17 +134,29 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     // ---- keyboard to the TV (whole field, debounced 50 ms; v4 6.9) -------------------------
-    /** Live typing only with the gadget's USB keyboard. The TV's own keyboard (network_text) takes
-     *  the text once, on Submit: a 2020 TU7000 commits the first string it gets and closes the field. */
-    fun keyboardChanged(text: String) {
-        if (!ButtonLogic.typesLive(caps.value.textMethods)) return
+    /** The keyboard session in force (method, why, charset, max length), as the hub's kbd.state. */
+    val keyboard: StateFlow<KeyboardState?> = brain.keyboard
+
+    fun keyboardOpened() { viewModelScope.launch { brain.openKeyboard() } }
+
+    /** Sheet dismissed without Submit. */
+    fun keyboardClosed() {
         textJob?.cancel()
-        textJob = viewModelScope.launch { delay(50); brain.text(text, submit = false) }
+        viewModelScope.launch { brain.closeKeyboard() }
     }
 
-    fun keyboardSubmit(text: String) {
+    /** Live typing only with the gadget's USB keyboard. The TV's own keyboard (network_text) takes
+     *  the text once, on Submit: a 2020 TU7000 commits the first string it gets and closes the field.
+     *  [secret] (the "Hide text" switch) keeps the text out of logs and outcomes. */
+    fun keyboardChanged(text: String, secret: Boolean) {
+        if (!ButtonLogic.typesLive(keyboard.value?.method)) return
         textJob?.cancel()
-        viewModelScope.launch { brain.text(text, submit = true) }
+        textJob = viewModelScope.launch { delay(50); brain.text(text, submit = false, secret = secret) }
+    }
+
+    fun keyboardSubmit(text: String, secret: Boolean) {
+        textJob?.cancel()
+        viewModelScope.launch { brain.text(text, submit = true, secret = secret) }
     }
 
     // ---- natural language --------------------------------------------------------------

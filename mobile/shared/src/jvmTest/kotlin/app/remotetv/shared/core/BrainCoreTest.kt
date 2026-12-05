@@ -3,6 +3,7 @@ package app.remotetv.shared.core
 import app.remotetv.shared.BrainConfig
 import app.remotetv.shared.BrainPrompt
 import app.remotetv.shared.InputPort
+import app.remotetv.shared.KeyboardState
 import app.remotetv.shared.LocalModel
 import app.remotetv.shared.MemoryStore
 import app.remotetv.shared.ModelReply
@@ -25,6 +26,8 @@ import kotlinx.coroutines.withTimeout
 import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 /** Brain behaviour on FakeTv / FakeExecutor / scripted models (mirrors hub/tests/test_brain_core.py). */
@@ -167,6 +170,53 @@ class BrainCoreTest {
         assertEquals(2, seqs.size)
         // second revision: one backspace? no: "hel" -> "help" appends only 'p' (usage 19)
         assertEquals("[[0,19]]", seqs[1].second["keys"].toString())
+    }
+
+    @Test fun secretTextStaysOutOfOutcomes() = runBlocking<Unit> {
+        val tv = FakeTv(); val b = brain(tv)
+        val seen = mutableListOf<Outcome>()
+        val w = b.watchOutcomes { seen += it }
+        val o = b.text("hunter2", submit = true, secret = true)
+        assertEquals(Status.SENT_UNVERIFIED, o.status)
+        assertEquals(listOf("hunter2" to true), tv.texts)          // still typed on the TV
+        assertEquals("<secret>", o.input)
+        assertTrue(o.data.isEmpty(), "${o.data}")                  // not even its length
+        // The USB keyboard can't type 'é': the detail says so without echoing the secret.
+        val b2 = brain(FakeTv(), FakeExecutor())
+        val bad = b2.text("pässword", submit = false, secret = true)
+        assertEquals(Status.FAILED, bad.status)
+        assertFalse("ä" in bad.detail, bad.detail)
+        assertTrue("ä" in b2.text("pässword").detail)              // not secret: the detail names it
+        delay(100); w.close()
+        assertTrue(seen.none { "hunter2" in it.toString() }, "$seen")
+    }
+
+    @Test fun keyboardStateMirrorsTheHub() = runBlocking<Unit> {
+        val b = brain(FakeTv())
+        assertNull(b.keyboard.value)
+        val k = b.openKeyboard()
+        assertEquals(KeyboardState(true, k.session, "network_text", "no gadget keyboard; uses the TV's on-screen keyboard",
+            "user", "any", 256), k)
+        assertEquals(k, b.openKeyboard())                          // same session until submit/close
+        b.text("abc", submit = true)
+        assertFalse(b.keyboard.value!!.open)
+        val k2 = b.openKeyboard()
+        assertTrue(k2.session != k.session)
+        assertEquals(k2.session, b.setKeyboardMethod("hid_typing").session)
+        assertEquals("hid_typing is not available", b.keyboard.value!!.reason)
+        assertEquals("network_text", b.keyboard.value!!.method)
+        assertFalse(b.closeKeyboard()!!.open)
+
+        // With the gadget's USB keyboard: hid_typing, limited to the US layout; the phone can switch.
+        val g = brain(FakeTv(), FakeExecutor())
+        val h = g.openKeyboard()
+        assertEquals("hid_typing", h.method)
+        assertEquals(KeyboardManager.US_CHARSET, h.charset)
+        assertTrue('a' in h.charset && 'é' !in h.charset && ' ' in h.charset)
+        val n = g.setKeyboardMethod("network_text")
+        assertEquals("network_text" to "chosen on the phone", n.method to n.reason)
+        assertEquals("any", n.charset)
+        assertEquals("hid_typing", g.setKeyboardMethod("auto").method)
     }
 
     @Test fun nlTier1UndoAgain() = runBlocking<Unit> {

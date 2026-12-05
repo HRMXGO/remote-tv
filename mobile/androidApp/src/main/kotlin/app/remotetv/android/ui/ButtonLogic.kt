@@ -20,8 +20,13 @@ object ButtonLogic {
     /** Mute: explicit on/off when the state is known (confirmed over UPnP), else the toggle. */
     fun muteArg(muted: Boolean?): JsonPrimitive = if (muted == null) JsonPrimitive("toggle") else JsonPrimitive(!muted)
 
-    /** Send each edit as it is typed? Only with the gadget's USB keyboard (see RemoteViewModel.keyboardChanged). */
-    fun typesLive(textMethods: List<String>): Boolean = "hid_typing" in textMethods
+    /** Send each edit as it is typed? Only when the keyboard session uses the gadget's USB keyboard
+     *  (see RemoteViewModel.keyboardChanged); unknown means not yet: wait for Submit. */
+    fun typesLive(method: String?): Boolean = method == "hid_typing"
+
+    /** Characters the keyboard can't take ("any" = everything), so the sheet can say which. */
+    fun untypable(text: String, charset: String): String =
+        if (charset == "any") "" else text.filter { it !in charset }.toSet().joinToString("")
 
     /**
      * The volume the slider shows. A state poll can miss the volume once (the TV is slow to answer)
