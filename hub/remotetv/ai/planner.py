@@ -32,6 +32,14 @@ from .validate import PathInfo, PlanContext, ValidationError, validate_plan
 log = logging.getLogger("remotetv.ai")
 
 FAIL_MESSAGE = "I couldn't turn that into a safe action"
+# every provider failed before replying (server down, refused, timed out): say so, not "unsafe"
+UNREACHABLE_MESSAGE = ("The AI isn't answering right now, so only simple commands work "
+                       "(like \"open netflix\" or \"volume 20\")")
+
+
+def no_model_replied(attempts: list[dict[str, Any]]) -> bool:
+    return bool(attempts) and all("kind" in a or "skipped" in a or a.get("error") == "deadline"
+                                  for a in attempts)
 POLICIES = ("cloud_first", "local_first", "local_only", "ordered")
 CONFIRM_WORDS = {"confirm", "yes", "yes confirm", "go ahead", "do it"}
 CANCEL_WORDS = {"cancel", "no", "stop", "never mind", "nevermind"}
@@ -197,7 +205,8 @@ class LLMPlanner:
                          result.status, len(result.calls), result.elapsed_ms)
                 return result
         log.info("tier2 plan failed attempts=%s", attempts)
-        return PlanResult([], Status.FAILED, FAIL_MESSAGE, attempts=attempts,
+        msg = UNREACHABLE_MESSAGE if no_model_replied(attempts) else FAIL_MESSAGE
+        return PlanResult([], Status.FAILED, msg, attempts=attempts,
                           elapsed_ms=(time.monotonic() - t0) * 1000)
 
     async def _try_provider(self, prov: Provider, user_msg: str, text: str, state: TVState,

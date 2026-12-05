@@ -20,6 +20,12 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlin.random.Random
 
 const val FAIL_MESSAGE = "I couldn't turn that into a safe action"
+/** Every model failed before replying (unavailable, refused, timed out): say so, not "unsafe". */
+const val UNREACHABLE_MESSAGE = "The AI isn't answering right now, so only simple commands work " +
+    "(like \"open netflix\" or \"volume 20\")"
+
+fun noModelReplied(attempts: List<Map<String, Any?>>): Boolean =
+    attempts.isNotEmpty() && attempts.all { "kind" in it || "skipped" in it || it["error"] == "deadline" }
 
 class PlanningError(message: String = FAIL_MESSAGE, val status: Status = Status.FAILED,
                     val attempts: List<Map<String, Any?>> = emptyList()) : RuntimeException(message)
@@ -155,7 +161,8 @@ class LocalPlanner(
                 return result
             }
         }
-        return PlanResult(emptyList(), Status.FAILED, FAIL_MESSAGE, attempts = attempts, elapsedMs = monoMs() - t0)
+        val msg = if (noModelReplied(attempts)) UNREACHABLE_MESSAGE else FAIL_MESSAGE
+        return PlanResult(emptyList(), Status.FAILED, msg, attempts = attempts, elapsedMs = monoMs() - t0)
     }
 
     private suspend fun tryModel(m: LocalModel, userMsg: String, text: String, state: TVState, ctx: PlanContext,
