@@ -39,6 +39,9 @@ class SamsungConfig:
     launch_verify_s: float = 3.0
     launch_action_type: str = "DEEP_LINK"   # WS fallback launch: DEEP_LINK | NATIVE_LAUNCH
     installed_apps_timeout_s: float = 2.0
+    # GET applications/<id> is slow and serialized on some sets (2020 TU7000: ~1.5 s each,
+    # queued requests wait for each other), so it gets its own, longer timeout.
+    app_status_timeout_s: float = 5.0
     # text entry (6.9)
     text_received_broadcast: bool = True    # send custom.remote.textReceived before first text
     text_submit: str = "input_end"          # input_end | enter

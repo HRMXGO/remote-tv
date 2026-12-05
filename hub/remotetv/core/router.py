@@ -65,23 +65,50 @@ class Catalog:
             for al in a.aliases:
                 self.aliases[al.lower()] = a.id
         self.loaded = False
+        self._refreshing: asyncio.Future[None] | None = None
+
+    # A real TV can take ~25 s to list apps (catalog probe at ~1.5 s per app, see tv.driver).
+    REFRESH_TIMEOUT_S = 60.0
 
     async def refresh(self, driver: Any) -> None:
+        """Single-flight: concurrent callers (startup, /v1/apps, the list_apps tool) share one
+        driver listing instead of stacking requests on a TV that answers them one at a time."""
+        task = self._refreshing
+        if task is None or task.done():
+            task = self._refreshing = asyncio.ensure_future(self._refresh(driver))
+        await asyncio.shield(task)
+
+    async def _refresh(self, driver: Any) -> None:
+        t0 = time.monotonic()
         try:
-            listed = await asyncio.wait_for(driver.list_apps(), timeout=5.0)
+            listed = await asyncio.wait_for(driver.list_apps(), timeout=self.REFRESH_TIMEOUT_S)
         except Exception as e:
-            log.info("list_apps failed: %s", e)
+            log.info("list_apps failed after %.1f s: %r", time.monotonic() - t0, e)
             listed = []
+        else:
+            log.info("app list: %d apps in %.1f s: %s", len(listed), time.monotonic() - t0,
+                     ", ".join(a.name for a in listed))
         if listed:
             known = {a.app_id for a in self.apps}
             for a in listed:
                 if a.app_id not in known:
                     self.apps.append(a)
                     known.add(a.app_id)
+            self._add_catalog_aliases(known)
             self.loaded = True
         if not self.apps:
             from .fakes import DEFAULT_APPS   # well-known Samsung app ids [U]
             self.apps = list(DEFAULT_APPS)
+
+    def _add_catalog_aliases(self, installed: set[str]) -> None:
+        """Spoken aliases ("amazon", "hbo") from the Samsung catalog, for installed apps only.
+        Config aliases win over catalog ones."""
+        from ..tv.catalog import CATALOG
+        for _, ids, aliases in CATALOG:
+            app_id = next((i for i in ids if i in installed), None)
+            if app_id:
+                for al in aliases:
+                    self.aliases.setdefault(al.lower(), app_id)
 
     def table(self) -> dict[str, str]:
         t = {a.name.lower(): a.app_id for a in self.apps}
