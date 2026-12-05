@@ -61,7 +61,8 @@ timeout_s = 7                      # measured: p90 3.8 s, max 6.3 s per Tier 2 t
 | `POST /wake` (empty body) | `{"state": "off\|starting\|ready\|failed", "since": <unix s>, "detail": "..."}`. Starts the model if needed and resets the idle timer. Idempotent. |
 | `GET /status` | The same JSON, no side effects. |
 
-- `starting` lasts about a minute or two once the image is on disk (the first load also downloads it).
+- `starting` lasts about 2.5 min (measured: 136 s once vLLM's compile cache is filled, 280 s for the
+  very first load after an install or an image update, plus the image download the first time).
 - `failed`: `detail` has the last lines of the server's output. A `/wake` within 30 s of a
   failure doesn't restart it (no restart loop); after that it tries again.
 - Activity that keeps the model loaded: `/wake` calls and requests vLLM reports in `/metrics`.

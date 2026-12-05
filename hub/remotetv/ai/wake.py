@@ -25,7 +25,7 @@ UNREACHABLE = "unreachable"
 
 # Shown instead of planner.UNREACHABLE_MESSAGE when no model answered and the hub just asked the
 # AI computer to start it. Keyed by the state that wake() returned.
-_WAKING = 'The AI is waking up (about a minute). Simple commands like "open netflix" work now.'
+_WAKING = 'The AI is waking up (a couple of minutes). Simple commands like "open netflix" work now.'
 MESSAGES = {
     "off": _WAKING,
     "starting": _WAKING,

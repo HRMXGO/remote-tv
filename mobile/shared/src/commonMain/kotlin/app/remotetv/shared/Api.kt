@@ -104,8 +104,8 @@ data class TvSnapshot(
     val tv: LinkState = LinkState.ABSENT,
     val gadget: LinkState = LinkState.ABSENT,
     val running: String? = null,
-    /** Power-mode AI on the home GPU machine (AI on demand): "ready", "starting" (loading, about a
-     *  minute), "off" (asleep; also until the AI manager first answers), "failed" (couldn't start),
+    /** Power-mode AI on the home GPU machine (AI on demand): "ready", "starting" (loading, a couple
+     *  of minutes), "off" (asleep; also until the AI manager first answers), "failed" (couldn't start),
      *  "unreachable" (machine off or offline), or "none" (no AI manager configured). Simple
      *  commands (Tier 1) never depend on it. Same values as the hub's state `ai`. */
     val ai: String = "none",

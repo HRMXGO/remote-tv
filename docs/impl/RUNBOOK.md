@@ -186,8 +186,8 @@ the hub never contacts the manager and assumes the model is always on.
 What the family sees:
 - Opening the remote wakes the AI in the background. Buttons and simple phrases ("open netflix",
   "volume 20") work immediately, whatever the AI is doing.
-- A free-form sentence in the first minute or so, while the model loads: *"The AI is waking up
-  (about a minute). Simple commands like "open netflix" work now."* Then ask again.
+- A free-form sentence in the first couple of minutes, while the model loads: *"The AI is waking
+  up (a couple of minutes). Simple commands like "open netflix" work now."* Then ask again.
 - If it became ready meanwhile: *"The AI just became ready. Please try again."*
 - If the model failed to start: *"The AI couldn't start. …"* (check the manager's log on the Spark).
 - If the Spark is off or off the tailnet: *"The AI computer is off or offline. …"*
