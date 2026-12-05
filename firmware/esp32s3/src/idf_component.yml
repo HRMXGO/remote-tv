@@ -1,0 +1,5 @@
+## ESP-IDF component manager: fetched on first build.
+dependencies:
+  idf: ">=5.4.0,<5.5.0"
+  espressif/esp_tinyusb: "^1.4.4"
+  espressif/mdns: "^1.4.0"

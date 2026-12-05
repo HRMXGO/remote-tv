@@ -1,0 +1,10 @@
+{
+  "name": "rtvcore",
+  "version": "0.1.0",
+  "description": "Remote TV executor core: 8.4 framing, protocol engine, Samsung32 IR, HID reports, keys. Pure C++17.",
+  "dependencies": {
+    "bblanchon/ArduinoJson": "^7.2.0"
+  },
+  "frameworks": "*",
+  "platforms": "*"
+}
