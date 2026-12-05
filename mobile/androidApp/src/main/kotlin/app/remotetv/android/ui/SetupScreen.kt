@@ -32,8 +32,8 @@ import app.remotetv.shared.LinkState
 
 /**
  * First run (v4 3.1 as amended by addendum 1): find the TV, pair with it (the TV shows Allow once
- * per phone), then optionally connect the gadget (address + key pin; BLE provisioning is the
- * gadget lane's GATT service and is deferred here, see REPORT_android.md).
+ * per phone), then optionally set up the gadget over Bluetooth ([GadgetSetupSection]) or enter the
+ * address and key pin of one that is already on Wi-Fi.
  */
 @Composable
 fun SetupScreen(vm: RemoteViewModel, modifier: Modifier = Modifier, onDone: () -> Unit) {
@@ -86,7 +86,10 @@ fun SetupScreen(vm: RemoteViewModel, modifier: Modifier = Modifier, onDone: () -
 
         HorizontalDivider()
         Text("3. Gadget (optional)", style = MaterialTheme.typography.titleMedium)
-        Text("The gadget plugs into the TV's USB port and adds a keyboard, IR and HDMI-CEC. Enter the address and key fingerprint it shows during setup. Leave the fingerprint empty to trust the first key seen.",
+        Text("The gadget plugs into the TV's USB port and adds a keyboard, IR and HDMI-CEC.",
+            style = MaterialTheme.typography.bodySmall)
+        GadgetSetupSection(vm)
+        Text("Already on Wi-Fi? Enter its address and key fingerprint. Leave the fingerprint empty to trust the first key seen.",
             style = MaterialTheme.typography.bodySmall)
         OutlinedTextField(value = gHost, onValueChange = { gHost = it }, label = { Text("Gadget address") }, singleLine = true,
             modifier = Modifier.fillMaxWidth(), keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri))

@@ -5,6 +5,9 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import app.remotetv.android.RemoteTvApp
 import app.remotetv.android.brain.AppSettings
+import app.remotetv.android.gadget.AndroidGadgetGatt
+import app.remotetv.android.gadget.AndroidGadgetScanner
+import app.remotetv.android.gadget.GadgetProvisioner
 import app.remotetv.android.discovery.FoundTv
 import app.remotetv.android.discovery.TvDiscovery
 import app.remotetv.android.speech.HoldToTalk
@@ -68,6 +71,9 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
     val talk = HoldToTalk(app) { holder.settings.value.allowNetworkSpeech }
 
     private val discovery = TvDiscovery(app)
+
+    /** Gadget setup over Bluetooth (same flow as iOS GadgetSetupView). */
+    val gadgetSetup = GadgetProvisioner(viewModelScope, AndroidGadgetScanner(app), { AndroidGadgetGatt(app, it.address) })
     private var promptExpiry: Job? = null
     private var textJob: Job? = null
 
@@ -250,7 +256,14 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
     fun cancelModelDownload() = holder.downloader.cancel()
     fun deleteModel() { holder.liteRt.close(); holder.downloader.delete() }
 
+    /** The gadget joined Wi-Fi: keep its key for the executor hello, then connect to it, pinned. */
+    fun connectProvisionedGadget(j: GadgetProvisioner.Phase.Joined) {
+        j.key?.let { GadgetProvisioner.saveKey(holder.store, j.host, it) }
+        pairGadget(j.host, j.port, j.info.pinSha256)
+    }
+
     override fun onCleared() {
+        gadgetSetup.reset()
         talk.cancel()
         super.onCleared()
     }

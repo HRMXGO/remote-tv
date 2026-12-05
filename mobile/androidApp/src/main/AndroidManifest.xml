@@ -8,6 +8,10 @@
     <uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE" />
     <!-- hold-to-talk (on-device SpeechRecognizer) -->
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <!-- gadget setup over Bluetooth LE (Android 12+ "Nearby devices"; no location use) -->
+    <uses-permission android:name="android.permission.BLUETOOTH_SCAN" android:usesPermissionFlags="neverForLocation" />
+    <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
+    <uses-feature android:name="android.hardware.bluetooth_le" android:required="false" />
     <!-- haptic tick per swipe-pad key -->
     <uses-permission android:name="android.permission.VIBRATE" />
 
