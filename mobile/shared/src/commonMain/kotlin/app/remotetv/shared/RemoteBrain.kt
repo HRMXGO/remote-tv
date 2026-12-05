@@ -1,6 +1,9 @@
 package app.remotetv.shared
 
+import app.remotetv.shared.ai.AiWake
+import app.remotetv.shared.ai.AiWaker
 import app.remotetv.shared.ai.LocalPlanner
+import app.remotetv.shared.ai.OpenAiCompatModel
 import app.remotetv.shared.core.Catalog
 import app.remotetv.shared.core.ChannelRouter
 import app.remotetv.shared.core.Coordinator
@@ -78,9 +81,17 @@ class RemoteBrain(
     private val catalog = Catalog(coreCfg, scope)
     private val router = ChannelRouter(coreCfg, this.driver, stateStore, catalog, this.executor, emptyMap())
     private val kbd = KeyboardManager(router)
-    private val planner = LocalPlanner(models, deadlineMs = config.planDeadlineMs,
-        inputs = config.inputs.map { it.port }.ifEmpty { null })
-    private val modelNames = models.map { it.name }
+    // Power mode (BrainConfig.powerModelUrl) goes first, then the on-device models.
+    private val onDeviceModels = models
+    private var powerModel: OpenAiCompatModel? = buildPowerModel(config)
+    private var waker: AiWaker? = buildWaker(config)
+    private val planner = LocalPlanner(modelChain(), deadlineMs = config.planDeadlineMs,
+        inputs = config.inputs.map { it.port }.ifEmpty { null }, waker = waker)
+    private var modelNames = modelChain().map { it.name }
+    private var foreground = false
+    private var aiJob: Job? = null
+    /** While the model loads, check the AI manager's status this often (the UI sees "ready" soon). */
+    internal var aiLoadingPollMs = 5_000L
 
     private val _state = MutableStateFlow(TvSnapshot())
     val state: StateFlow<TvSnapshot> = _state.asStateFlow()
@@ -103,6 +114,7 @@ class RemoteBrain(
         PowerSequencer(router).also { router.power = it }
         router.text = kbd
         stateStore.onChange { publishState() }
+        waker?.onChange = { publishState() }
         publishState()
         publishCaps()
     }
@@ -115,6 +127,8 @@ class RemoteBrain(
         started = true
         warmJob = scope.launch { warm() }
         scope.launch { connectGadget() }
+        // The remote opened: start loading the power-mode model (setForeground keeps it loaded).
+        if (!foreground) waker?.let { w -> scope.launch { w.wake() } }
         pollJob = scope.launch {
             while (isActive) {
                 delay(config.statePollMs)
@@ -126,8 +140,9 @@ class RemoteBrain(
     @Throws(Exception::class)
     suspend fun stop() {
         withContext(serial) {
-            pollJob?.cancel(); warmJob?.cancel()
+            pollJob?.cancel(); warmJob?.cancel(); aiJob?.cancel()
             started = false
+            powerModel?.close(); waker?.close()
             runCatching { withTimeout(3000) { driver.close() } }
             runCatching { withTimeout(3000) { executor?.close() } }
         }
@@ -222,6 +237,23 @@ class RemoteBrain(
                 router.driver = driver
                 if (started) { warmJob?.cancel(); warmJob = scope.launch { warm() } }
             }
+            if (old.powerModelUrl != update.powerModelUrl || old.powerModelId != update.powerModelId ||
+                    old.powerModelTimeoutMs != update.powerModelTimeoutMs) {
+                powerModel?.close()
+                powerModel = buildPowerModel(update)
+                planner.models = modelChain()
+                modelNames = planner.models.map { it.name }
+                publishCaps()
+            }
+            if (old.aiWakeUrl != update.aiWakeUrl || old.aiKeepaliveMs != update.aiKeepaliveMs ||
+                    old.aiWakeTimeoutMs != update.aiWakeTimeoutMs) {
+                aiJob?.cancel(); aiJob = null
+                waker?.close()
+                waker = buildWaker(update)?.also { it.onChange = { publishState() } }
+                planner.waker = waker
+                publishState()
+                if (foreground) restartKeepalive() else if (started) waker?.wake()
+            }
             if (injectedExecutor == null && (old.gadgetHost != update.gadgetHost || old.gadgetPort != update.gadgetPort ||
                     old.gadgetPinSha256 != update.gadgetPinSha256 || old.gadgetTls != update.gadgetTls)) {
                 runCatching { executor?.close() }
@@ -229,6 +261,42 @@ class RemoteBrain(
                 router.executor = executor
                 router.caps = emptyMap()
                 if (started) connectGadget() else { gadgetLink = if (executor != null) LinkState.CONNECTING else LinkState.ABSENT; publishState() }
+            }
+        }
+    }
+
+    // ---- AI on demand ---------------------------------------------------------------------
+    /**
+     * Tell the brain whether the remote is on screen. In the foreground, with an AI manager
+     * configured ([BrainConfig.aiWakeUrl]), it wakes the power-mode model now and every
+     * [BrainConfig.aiKeepaliveMs]; in the background it sends nothing, and the machine unloads the
+     * model after its own idle time. Android: call from onStart/onStop; iOS: from scenePhase.
+     */
+    fun setForeground(foreground: Boolean) {
+        scope.launch {
+            if (this@RemoteBrain.foreground == foreground) return@launch
+            this@RemoteBrain.foreground = foreground
+            restartKeepalive()
+        }
+    }
+
+    private fun restartKeepalive() {
+        aiJob?.cancel(); aiJob = null
+        val w = waker ?: return
+        if (foreground) aiJob = scope.launch { keepalive(w) }
+    }
+
+    /** Port of hub/remotetv/core/hub.py `_ai_keepalive`, with "a phone is connected" = foreground. */
+    private suspend fun keepalive(w: AiWaker) {
+        while (true) {
+            w.wake()
+            var waited = 0L
+            while (waited < w.keepaliveMs) {
+                val loading = w.state == "off" || w.state == "starting"
+                val step = if (loading) minOf(aiLoadingPollMs, w.keepaliveMs - waited) else w.keepaliveMs - waited
+                delay(step)
+                waited += step
+                if (loading && waited < w.keepaliveMs) w.status()
             }
         }
     }
@@ -338,6 +406,7 @@ class RemoteBrain(
             tv = if (config.tvHost == null && injectedDriver == null) LinkState.ABSENT else linkOf(driver.connectionState),
             gadget = gadgetLink,
             running = stateStore.running,
+            ai = waker?.state ?: AiWake.NONE,
         )
     }
 
@@ -351,6 +420,14 @@ class RemoteBrain(
             models = modelNames,
         )
     }
+
+    private fun modelChain(): List<LocalModel> = listOfNotNull(powerModel) + onDeviceModels
+
+    private fun buildPowerModel(c: BrainConfig): OpenAiCompatModel? =
+        c.powerModelUrl?.let { OpenAiCompatModel(it, c.powerModelId, timeoutMs = c.powerModelTimeoutMs) }
+
+    private fun buildWaker(c: BrainConfig): AiWaker? =
+        c.aiWakeUrl?.let { AiWaker(it, keepaliveMs = c.aiKeepaliveMs, timeoutMs = c.aiWakeTimeoutMs) }
 
     private fun buildDriver(c: BrainConfig): TvDriver {
         val host = c.tvHost ?: return AbsentTv

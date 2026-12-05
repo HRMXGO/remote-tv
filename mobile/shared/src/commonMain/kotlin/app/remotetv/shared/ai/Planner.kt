@@ -79,6 +79,8 @@ class LocalPlanner(
     var confirmTtlMs: Long = 60_000,
     /** Appended to the system prompt for models that answer with JSON text. */
     var jsonInstructions: Boolean = true,
+    /** AI on demand (AiWake.kt): the home GPU machine's AI manager, or null (model always on). */
+    var waker: AiWaker? = null,
 ) {
     var inputs: List<String> = inputs ?: Entities.DEFAULT_INPUTS
     var paths: Map<String, PathInfo> = paths.associateBy { it.name }
@@ -161,8 +163,17 @@ class LocalPlanner(
                 return result
             }
         }
-        val msg = if (noModelReplied(attempts)) UNREACHABLE_MESSAGE else FAIL_MESSAGE
+        val msg = if (noModelReplied(attempts)) noReplyMessage(deadline) else FAIL_MESSAGE
         return PlanResult(emptyList(), Status.FAILED, msg, attempts = attempts, elapsedMs = monoMs() - t0)
+    }
+
+    /** No model answered. With an AI manager ([waker]), ask it to start the model (one call, bounded
+     *  by the waker's timeout and what is left of the planning budget) and say what it is doing. */
+    private suspend fun noReplyMessage(deadline: Long): String {
+        val w = waker ?: return UNREACHABLE_MESSAGE
+        val left = deadline - monoMs()
+        if (left < 100) return UNREACHABLE_MESSAGE
+        return AiWake.message(w.wake(minOf(w.timeoutMs, left)))
     }
 
     private suspend fun tryModel(m: LocalModel, userMsg: String, text: String, state: TVState, ctx: PlanContext,
