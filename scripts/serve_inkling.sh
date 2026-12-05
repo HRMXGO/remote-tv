@@ -7,7 +7,8 @@
 #
 # Env: RTV_HOST (default: Tailscale IP), RTV_PORT (8000), RTV_MAX_LEN, RTV_GPU_UTIL,
 # RTV_IMAGE (docker image, default vllm/vllm-openai:nightly), RTV_CONTAINER (rtv-inkling),
-# RTV_EXTRA_ARGS (more vllm serve flags, split on spaces, e.g. a compact --speculative-config JSON).
+# RTV_EXTRA_ARGS (more vllm serve flags, split on spaces, e.g. a compact --speculative-config JSON),
+# RTV_CACHE_DIR (docker: kernel/compile caches kept between runs, default ~/.cache/rtv-inkling).
 # On the DGX Spark, deploy/spark/rtv-ai-manager.py runs this on demand (deploy/spark/README.md).
 #
 # Flags follow the official vLLM recipe (recipes.vllm.ai/thinkingmachines/Inkling-2-Mini):
@@ -38,9 +39,15 @@ echo "Serving $MODEL_DIR as 'inkling-2-mini' on http://$HOST:$PORT/v1"
 if [ "${RTV_SERVE:-docker}" = venv ]; then
   exec vllm serve "$MODEL_DIR" --host "$HOST" --port "$PORT" "${ARGS[@]}"
 else
+  # The container is removed on exit, so keep torch.compile, FlashInfer and Triton caches on the
+  # host: rebuilding them is most of a cold start (about 2.5 of 4.5 minutes on the DGX Spark).
+  CACHE=${RTV_CACHE_DIR:-$HOME/.cache/rtv-inkling}
+  mkdir -p "$CACHE"
   # fixed name: deploy/spark/rtv-ai-manager.py stops the model with `docker stop`
   exec docker run --rm --name "${RTV_CONTAINER:-rtv-inkling}" --gpus all --ipc=host \
     -p "$HOST:$PORT:8000" \
     -v "$MODEL_DIR:/model:ro" \
+    -v "$CACHE:/root/.cache" \
+    -e TRITON_CACHE_DIR=/root/.cache/triton -e TORCHINDUCTOR_CACHE_DIR=/root/.cache/torchinductor \
     "${RTV_IMAGE:-vllm/vllm-openai:nightly}" /model --port 8000 "${ARGS[@]}"
 fi
