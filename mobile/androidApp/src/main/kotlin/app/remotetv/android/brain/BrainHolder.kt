@@ -2,6 +2,7 @@ package app.remotetv.android.brain
 
 import android.content.Context
 import android.util.Log
+import app.remotetv.android.BuildConfig
 import app.remotetv.android.ai.GeminiNanoModel
 import app.remotetv.android.ai.LiteRtModel
 import app.remotetv.android.ai.ModelDownloader
@@ -55,9 +56,33 @@ class BrainHolder(context: Context) {
     }
 
     fun startInBackground() {
+        if (BuildConfig.DEBUG) logOutcomes()
         scope.launch {
             ensureStarted()
             liteRt.warmUpIfReady()
+        }
+    }
+
+    @Volatile private var logging = false
+
+    /** Debug builds only: one logcat line per finished command, for timing on real TVs. */
+    private fun logOutcomes() {
+        if (logging) return
+        logging = true
+        scope.launch {
+            brain.outcomes.collect { o ->
+                // Typed text can be a password: never log it.
+                val input = if (o.source == "text") "<${o.input.length} chars>" else o.input
+                Log.i(OUTCOME_TAG, "${o.source} '$input' -> ${o.status.wire} in ${o.elapsedMs} ms" +
+                    " via ${o.channel ?: "-"}${o.tier?.let { " ($it)" } ?: ""}: ${o.detail}")
+                o.steps.forEach { s -> Log.i(OUTCOME_TAG, "  step ${s.n} ${s.tool} -> ${s.status.wire} via ${s.channel ?: "-"}: ${s.detail}") }
+            }
+        }
+        scope.launch {
+            brain.state.collect { s ->
+                Log.i(OUTCOME_TAG, "state power=${s.power}/${s.powerEvidence} tv=${s.tv} gadget=${s.gadget} " +
+                    "vol=${s.volume} muted=${s.muted} app=${s.app} mode=${s.volumeMode}")
+            }
         }
     }
 
@@ -68,5 +93,8 @@ class BrainHolder(context: Context) {
         brain.configure(next.toBrainConfig())
     }
 
-    private companion object { const val TAG = "BrainHolder" }
+    private companion object {
+        const val TAG = "BrainHolder"
+        const val OUTCOME_TAG = "RtvOutcome"
+    }
 }

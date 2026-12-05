@@ -9,6 +9,7 @@ import io.ktor.client.request.post
 import io.ktor.client.statement.HttpResponse
 import io.ktor.client.statement.bodyAsText
 import io.ktor.http.ContentType
+import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpMethod
 import io.ktor.http.content.TextContent
 import kotlinx.coroutines.TimeoutCancellationException
@@ -42,7 +43,12 @@ class TvRest(private val cfg: TvConfig, private val http: () -> HttpClient) {
 
     private suspend fun req(method: HttpMethod, path: String, timeoutMs: Long? = null): JsonObject? {
         val text = net(timeoutMs ?: cfg.restTimeoutMs, "rest $path") {
-            val r: HttpResponse = http().request(base + path) { this.method = method }
+            val r: HttpResponse = http().request(base + path) {
+                this.method = method
+                // Samsung REST closes the socket after every response without saying so (2020 TU7000).
+                // Without this, a pooling client reuses the dead socket and every other call fails.
+                header(HttpHeaders.Connection, "close")
+            }
             val body = r.bodyAsText()
             if (r.status.value >= 400) throw TvHttpError(r.status.value, body)
             body

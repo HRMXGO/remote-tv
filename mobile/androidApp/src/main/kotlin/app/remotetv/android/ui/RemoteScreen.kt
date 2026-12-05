@@ -96,6 +96,7 @@ fun RemoteScreen(vm: RemoteViewModel, modifier: Modifier = Modifier) {
     var keyboardOpen by remember { mutableStateOf(false) }
     var usePad by rememberSaveable { mutableStateOf(false) }
     var pointerMode by remember { mutableStateOf(false) }
+    var askPower by remember { mutableStateOf(false) }
 
     Column(
         modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp).imePadding(),
@@ -108,13 +109,24 @@ fun RemoteScreen(vm: RemoteViewModel, modifier: Modifier = Modifier) {
 
         // quick controls
         ButtonRow {
-            RepeatKey("Power", { vm.key("power") }, icon = Icons.Filled.PowerSettingsNew)
+            RepeatKey("Power", {
+                ButtonLogic.powerTarget(s.power)?.let { vm.power(it) } ?: run { askPower = true }
+            }, icon = Icons.Filled.PowerSettingsNew)
             RepeatKey("Home", { vm.key("home") }, icon = Icons.Filled.Home)
             RepeatKey("Back", { vm.key("back") }, icon = Icons.AutoMirrored.Filled.ArrowBack)
             RepeatKey("Play/pause", { vm.key("play_pause") }, icon = Icons.Filled.PlayArrow)
             RepeatKey("Keyboard", { keyboardOpen = true }, icon = Icons.Filled.Keyboard)
         }
         VolumeControl(vm, s)
+        if (askPower) {
+            AlertDialog(
+                onDismissRequest = { askPower = false },
+                title = { Text("Turn the TV on or off?") },
+                text = { Text("The phone can't tell whether the TV is on right now.") },
+                confirmButton = { TextButton(onClick = { askPower = false; vm.power(true) }) { Text("Turn on") } },
+                dismissButton = { TextButton(onClick = { askPower = false; vm.power(false) }) { Text("Turn off") } },
+            )
+        }
 
         Row(verticalAlignment = Alignment.CenterVertically) {
             FilterChip(selected = !usePad, onClick = { usePad = false }, label = { Text("D-pad") })
@@ -308,10 +320,12 @@ private fun FeedLine(vm: RemoteViewModel, o: Outcome) {
 
 @Composable
 private fun VolumeControl(vm: RemoteViewModel, s: TvSnapshot) {
-    if (s.volumeMode == "absolute" && s.volume != null) {
-        var pos by remember(s.volume) { mutableFloatStateOf(s.volume!!.toFloat()) }
+    val volume by vm.shownVolume.collectAsStateWithLifecycle()
+    val v = volume
+    if (s.volumeMode == "absolute" && v != null) {
+        var pos by remember(v) { mutableFloatStateOf(v.toFloat()) }
         Row(verticalAlignment = Alignment.CenterVertically) {
-            RepeatKey("Mute", { vm.key("mute") }, icon = Icons.AutoMirrored.Filled.VolumeOff, size = 48.dp)
+            RepeatKey("Mute", { vm.mute(s.muted) }, icon = Icons.AutoMirrored.Filled.VolumeOff, size = 48.dp)
             Slider(
                 value = pos, onValueChange = { pos = it }, valueRange = 0f..100f,
                 onValueChangeFinished = { vm.setVolume(pos.toInt()) },
@@ -322,7 +336,7 @@ private fun VolumeControl(vm: RemoteViewModel, s: TvSnapshot) {
     } else {
         ButtonRow {
             RepeatKey("Volume down", { vm.key("volume_down") }, icon = Icons.Filled.Remove, onHold = { vm.holdKey("volume_down") })
-            RepeatKey("Mute", { vm.key("mute") }, icon = Icons.AutoMirrored.Filled.VolumeOff)
+            RepeatKey("Mute", { vm.mute(s.muted) }, icon = Icons.AutoMirrored.Filled.VolumeOff)
             RepeatKey("Volume up", { vm.key("volume_up") }, icon = Icons.Filled.Add, onHold = { vm.holdKey("volume_up") })
         }
     }
