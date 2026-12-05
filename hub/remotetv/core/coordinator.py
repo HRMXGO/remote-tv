@@ -121,6 +121,7 @@ class Coordinator:
         self.poller = poller
         self.hub_info = hub_info or {}
         self.sessions: set[Any] = set()
+        self.on_session_added: list[Callable[[], None]] = []   # e.g. the hub waking the AI ([ai.wake])
         self._done: dict[tuple[str, str], tuple[float, str, dict[str, Any]]] = {}
         self._inflight: dict[tuple[str, str], asyncio.Future[tuple[str, dict[str, Any]]]] = {}
         self.holds: dict[tuple[str, str], Hold] = {}
@@ -139,6 +140,11 @@ class Coordinator:
     # ---- sessions and state broadcast -----------------------------------------------
     def add_session(self, s: Any) -> None:
         self.sessions.add(s)
+        for fn in list(self.on_session_added):
+            try:
+                fn()
+            except Exception:  # pragma: no cover
+                log.exception("session listener failed")
 
     def remove_session(self, s: Any) -> None:
         self.sessions.discard(s)

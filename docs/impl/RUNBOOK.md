@@ -166,6 +166,33 @@ If neither machine answers, free-form sentences show "AI unavailable"; simple ph
 Optional fallback on this Mac: `ollama serve`, `ollama pull inkling-2-mini`, then uncomment the
 `mac-ollama` block in `hub/config.toml`.
 
+### AI on demand (the DGX Spark loads the model only while the remote is open)
+
+The Spark stays on, but the model runs only while someone uses the remote. A small "AI manager"
+service on the Spark starts the model when asked and unloads it after its own idle time. Point
+the hub at it in `hub/config.toml` (under the `[ai]` block and its providers):
+
+```
+[ai.wake]
+url = "http://100.x.y.z:8090"   # the Spark's Tailscale address, AI manager port
+keepalive_s = 300               # while a phone is connected, say "still here" this often
+timeout_s = 3                   # give up on the manager after this long
+```
+
+Restart the hub; the start-up lines show `AI wake   : ON  manager http://…`. Without `[ai.wake]`
+the hub never contacts the manager and assumes the model is always on.
+
+What the family sees:
+- Opening the remote wakes the AI in the background. Buttons and simple phrases ("open netflix",
+  "volume 20") work immediately, whatever the AI is doing.
+- A free-form sentence in the first minute or so, while the model loads: *"The AI is waking up
+  (about a minute). Simple commands like "open netflix" work now."* Then ask again.
+- If it became ready meanwhile: *"The AI just became ready. Please try again."*
+- If the model failed to start: *"The AI couldn't start. …"* (check the manager's log on the Spark).
+- If the Spark is off or off the tailnet: *"The AI computer is off or offline. …"*
+- Once everyone closes the remote, the hub stops sending keepalives and the Spark unloads the
+  model after its idle time.
+
 ## D) Troubleshooting: the 9 most likely problems
 
 1. **The iPhone can't open the page.**

@@ -14,6 +14,9 @@ Contract with the brain (see docs/impl/REPORT_ai.md):
   with an explanation and empty options; nothing changes TV state.
 - If no safe plan can be produced, `plan()` raises PlanningError (status failed,
   message "I couldn't turn that into a safe action").
+- If no model replied at all, the message is UNREACHABLE_MESSAGE; with `[ai.wake]` (a `waker`)
+  the planner first asks the AI computer to start the model and says what it is doing instead
+  (wake.MESSAGES: waking up / just became ready / couldn't start / computer off or offline).
 """
 from __future__ import annotations
 
@@ -28,6 +31,7 @@ from remotetv.interfaces import AppInfo, Status, ToolCall, TVState
 from . import prompt, risk
 from .providers.base import Provider, ProviderError, ProviderReply, Turn
 from .validate import PathInfo, PlanContext, ValidationError, validate_plan
+from .wake import wake_message
 
 log = logging.getLogger("remotetv.ai")
 
@@ -98,7 +102,7 @@ class LLMPlanner:
                  deadline_s: float = 8.0, max_turns: int = 3, provider_timeout_s: float | None = None,
                  inputs: tuple[str, ...] | None = None, paths: list[PathInfo] | None = None,
                  macros: list[PathInfo] | None = None, app_aliases: dict[str, str] | None = None,
-                 context_ttl_s: float = 120.0, confirm_ttl_s: float = 60.0) -> None:
+                 context_ttl_s: float = 120.0, confirm_ttl_s: float = 60.0, waker: Any = None) -> None:
         if policy not in POLICIES:
             raise ValueError(f"policy must be one of {POLICIES}")
         self.providers = providers
@@ -112,6 +116,7 @@ class LLMPlanner:
         self.app_aliases = dict(app_aliases or {})
         self.context_ttl_s = context_ttl_s
         self.confirm_ttl_s = confirm_ttl_s
+        self.waker = waker          # wake.AIWaker from [ai.wake], or None (model always on)
         self._history: list[tuple[float, str, list[ToolCall]]] = []
         self._pending: dict[str, tuple[float, list[ToolCall]]] = {}
 
@@ -205,9 +210,17 @@ class LLMPlanner:
                          result.status, len(result.calls), result.elapsed_ms)
                 return result
         log.info("tier2 plan failed attempts=%s", attempts)
-        msg = UNREACHABLE_MESSAGE if no_model_replied(attempts) else FAIL_MESSAGE
+        msg = await self._no_reply_message(deadline) if no_model_replied(attempts) else FAIL_MESSAGE
         return PlanResult([], Status.FAILED, msg, attempts=attempts,
                           elapsed_ms=(time.monotonic() - t0) * 1000)
+
+    async def _no_reply_message(self, deadline: float) -> str:
+        """No model answered. With [ai.wake], ask the AI computer to start it (one call, bounded by
+        the waker's timeout and what is left of the planning budget) and say what it is doing."""
+        left = deadline - time.monotonic()
+        if self.waker is None or left < 0.1:
+            return UNREACHABLE_MESSAGE
+        return wake_message(await self.waker.wake(timeout=min(self.waker.timeout_s, left)))
 
     async def _try_provider(self, prov: Provider, user_msg: str, text: str, state: TVState,
                             ctx: PlanContext, deadline: float,
@@ -299,3 +312,5 @@ class LLMPlanner:
                 await p.close()
             except Exception:  # pragma: no cover
                 log.exception("closing provider %s", p.name)
+        if self.waker is not None:
+            await self.waker.close()

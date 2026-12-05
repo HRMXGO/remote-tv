@@ -69,6 +69,7 @@ class StateStore:
         self.health = ChannelHealth()
         self.channels: dict[str, str] = {}
         self.running: dict[str, Any] | None = None
+        self.ai = "none"     # [ai.wake] AI computer: ready|starting|off|failed|unreachable; none = not managed
         self.volume_mode = "absolute" if audio_output == "tv_speakers" else "relative"
 
     def on_change(self, fn: Callable[[], None]) -> None:
@@ -130,6 +131,7 @@ class StateStore:
         body["volume_mode"] = self.volume_mode
         body["channels"] = dict(self.channels)
         body["running"] = self.running
+        body["ai"] = self.ai
         return body
 
 
