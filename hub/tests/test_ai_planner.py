@@ -145,3 +145,15 @@ def test_confirm_via_chosen_option_as_new_request():
     with pytest.raises(PlanningError) as e:
         run(pl.plan("Cancel", STATE, CATALOG))
     assert e.value.status == Status.CANCELLED
+
+
+def test_unreachable_providers_say_so_but_bad_plans_stay_unsafe():
+    from remotetv.ai.planner import FAIL_MESSAGE, UNREACHABLE_MESSAGE
+    down = [ScriptedProvider([ProviderError("refused")], name=n, local=True) for n in ("gpu", "spark")]
+    with pytest.raises(PlanningError) as e:
+        run(LLMPlanner(down).plan("play tyson", STATE, CATALOG))
+    assert str(e.value) == UNREACHABLE_MESSAGE
+    bad = [("nope", {})]
+    with pytest.raises(PlanningError) as e:                 # the model answered, but unsafely
+        run(LLMPlanner([ScriptedProvider([bad, bad])]).plan("play tyson", STATE, CATALOG))
+    assert str(e.value) == FAIL_MESSAGE

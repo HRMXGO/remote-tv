@@ -80,6 +80,16 @@ class PlannerTest {
         assertEquals(Status.FAILED, none.status)
     }
 
+    @Test fun unreachableModelsSaySoButBadPlansStayUnsafe() = runBlocking {
+        val off = ScriptedModel(listOf(), "gemini-nano", available = false)
+        val boom = ScriptedModel(listOf(ModelUnavailable("not downloaded")), "litert")
+        val e = assertFailsWith<PlanningError> { LocalPlanner(listOf(off, boom)).plan("play tyson", state, apps) }
+        assertEquals(UNREACHABLE_MESSAGE, e.message)
+        val bad = listOf(call("nope", "{}"))
+        val e2 = assertFailsWith<PlanningError> { LocalPlanner(listOf(ScriptedModel(listOf(bad, bad)))).plan("play tyson", state, apps) }
+        assertEquals(FAIL_MESSAGE, e2.message)
+    }
+
     @Test fun deadlineEnforced() = runBlocking {
         val slow = object : app.remotetv.shared.LocalModel {
             override val name = "slow"
