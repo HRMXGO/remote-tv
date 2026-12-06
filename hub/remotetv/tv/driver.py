@@ -22,7 +22,7 @@ from .config import SamsungConfig
 from .http import RestClient, TVHttpError, TVUnreachable, UpnpClient
 from .remote import ConnState, Listener, NotConnected, PairingError, RemoteChannel
 from .tokens import TokenStore
-from .wol import send_wol
+from .wol import arp_mac, send_wol_to, wol_targets
 
 log = logging.getLogger("remotetv.tv")
 
@@ -59,6 +59,7 @@ class SamsungTVDriver:
         self._apps_cache: list[AppInfo] | None = None
         self._wake_sent_at: float | None = None
         self._rest_reachable: bool | None = None
+        self.rest_power_state: str | None = None   # PowerState in the last REST answer; None = no answer
         self._strong_on = False
         self.device: dict[str, Any] = {}
 
@@ -158,6 +159,11 @@ class SamsungTVDriver:
         if mac and not self.cfg.mac_wireless and self.tokens.get(self.cfg.tv_id).get(
                 "mac_wireless") != mac:
             self.tokens.update(self.cfg.tv_id, mac_wireless=mac)
+        # The port in use (a wired TV's Ethernet MAC isn't in device info): from ARP, as it just answered.
+        lan = await arp_mac(self.cfg.host)
+        if lan and self.tokens.get(self.cfg.tv_id).get("mac_lan") != lan:
+            self.tokens.update(self.cfg.tv_id, mac_lan=lan)
+            log.info("TV network port MAC learned from ARP: %s", lan)
         return info
 
     async def device_info(self) -> dict[str, Any]:
@@ -509,20 +515,47 @@ class SamsungTVDriver:
     # ----------------------------------------------------------------- power
     async def wake_on_lan(self) -> StepResult:
         macs = list(self.cfg.macs)
-        learned = self.tokens.get(self.cfg.tv_id).get("mac_wireless")
-        if learned and learned not in macs:
-            macs.append(learned)
+        known = self.tokens.get(self.cfg.tv_id)
+        for learned in (known.get("mac_lan"), known.get("mac_wireless")):
+            if learned and learned.lower().replace("-", ":") not in [m.lower().replace("-", ":") for m in macs]:
+                macs.append(learned)
         if not macs:
             return _r("wake_on_lan", {}, Status.UNSUPPORTED, "wol",
                       "no TV MAC known (set mac_wired/mac_wireless)", delivered=False)
+        targets = wol_targets(self.cfg.wol_host, self.cfg.wol_port, self.cfg.host)
         try:
-            n = await send_wol(macs, self.cfg.wol_host, self.cfg.wol_port, self.cfg.wol_packets,
-                               self.cfg.wol_interval_ms)
+            n = await send_wol_to(macs, targets, self.cfg.wol_packets, self.cfg.wol_interval_ms)
         except (OSError, ValueError) as e:
             return _r("wake_on_lan", {}, Status.FAILED, "wol", str(e), delivered=False)
         self._wake_sent_at = time.monotonic()
         return _r("wake_on_lan", {}, Status.SENT_UNVERIFIED, "wol", f"{n} packets",
-                  delivered=True, macs=macs, packets=n)
+                  delivered=True, macs=macs, packets=n, targets=[f"{h}:{p}" for h, p in targets])
+
+    async def power_key_if_standby(self) -> StepResult:
+        """Network standby (6.6): for a minute or two after it's turned off, a Samsung set's REST
+        still answers with PowerState "standby" and its remote-control WebSocket still takes keys,
+        so KEY_POWER turns it back on, with no WoL setting needed. KEY_POWER toggles, so it's sent
+        only when the TV itself just said "standby" (REST answered; an unreachable REST also
+        happens while a set that is on is busy). Never raises a pairing prompt."""
+        args = {"key": "KEY_POWER"}
+        if self.rest_power_state != "standby":
+            return _r("send_key", args, Status.UNSUPPORTED, "samsung_ws",
+                      "the TV didn't report standby", delivered=False)
+        if not await self._ensure_ws():
+            return _r("send_key", args, Status.FAILED, "samsung_ws",
+                      f"remote-control session not available ({self.conn_state})", delivered=False)
+        try:   # re-read: it may have turned on (or gone to deep standby) meanwhile
+            info = await self.rest.device_info(timeout=min(1.5, self.cfg.rest_timeout_s))
+        except (TVUnreachable, TVHttpError):
+            info = {}
+        pf = str(((info or {}).get("device") or {}).get("PowerState") or "").lower()
+        if pf != "standby":
+            return _r("send_key", args, Status.UNSUPPORTED, "samsung_ws",
+                      f"the TV no longer reports standby ({pf or 'no answer'})", delivered=False)
+        r = await self.send_key("KEY_POWER")
+        if r.status != Status.FAILED:
+            self._wake_sent_at = time.monotonic()
+        return r
 
     async def wait_until_on(self, timeout_s: float, *, poll_s: float = 0.5) -> TVState:
         """Poll until REST answers (or timeout). Returns the last state (power evidence
@@ -556,6 +589,8 @@ class SamsungTVDriver:
             info, reachable = {}, False
         prev = self._rest_reachable
         self._rest_reachable = reachable
+        self.rest_power_state = str(((info or {}).get("device") or {}).get("PowerState") or "").lower() \
+            if reachable else None
         if not reachable:
             self._strong_on = False
             st.power = "standby"

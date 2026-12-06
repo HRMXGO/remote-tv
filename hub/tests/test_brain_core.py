@@ -5,6 +5,7 @@ import asyncio
 
 import pytest
 
+from remotetv.core.power import POWER_ON_FAILED
 from _brain_util import Rec, send, start_hub
 from remotetv.core.clock import hub_ms
 from remotetv.core.fakes import FakeExecutor, FakeTV, ScriptedPlanner
@@ -183,13 +184,47 @@ async def test_power_on_from_standby_via_wol(tmp_path):
 
 
 async def test_power_on_fails_honestly(tmp_path):
-    tv = FakeTV(power="standby", wake_delay_s=999)
+    tv = FakeTV(power="standby", wol_ignored=True)          # deep standby, Power On with Mobile off
     hub = await start_hub(tmp_path, tv, profile={"key_interval_ms": 0, "wake": {"evidence_timeout_ms": 300, "poll_ms": 50,
                                                                                 "ws_wait_ms": 100, "ui_ready_ms": 0}})
     s = Rec()
     await send(hub, s, "cmd.tool", {"tool": "power", "args": {"state": "on"}})
     r = s.last("cmd.result")
-    assert r["status"] == "failed" and "Power On With Mobile" in r["detail"]
+    assert r["status"] == "failed" and r["detail"] == POWER_ON_FAILED, r
+    assert r["detail"].startswith("The TV didn't turn on. Use its remote this time.")
+    assert "Settings > General > Network > Expert Settings" in r["detail"]
+    assert r["data"]["hint"] == "power_on_with_mobile" and r["data"]["sent"] == ["wol"]
+    assert "KEY_POWER" not in tv.keys                       # REST didn't answer: never the toggle
+    await hub.stop()
+
+
+async def test_power_on_from_network_standby_sends_key_power_then_wol(tmp_path):
+    """2020 TU7000: for ~2 min after off, REST says PowerState "standby" and the WebSocket still
+    takes keys. KEY_POWER turns it on even with WoL ignored; the WoL burst still follows."""
+    tv = FakeTV(power="standby", net_standby=True, wol_ignored=True, wake_delay_s=0.1)
+    hub = await start_hub(tmp_path, tv, profile={"landing": "leave", "key_interval_ms": 0,
+                                                  "wake": {"evidence_timeout_ms": 2000, "ws_wait_ms": 500,
+                                                           "ui_ready_ms": 10, "poll_ms": 50}})
+    s = Rec()
+    await send(hub, s, "cmd.tool", {"tool": "power", "args": {"state": "on"}})
+    r = s.last("cmd.result")
+    assert r["status"] == "verified" and r["channel"] == "samsung_ws", r
+    assert r["data"]["sent"] == ["samsung_ws", "wol"] and tv.power == "on"
+    assert tv.keys == ["KEY_POWER"] and tv.wol_count == 1
+    await send(hub, s, "cmd.tool", {"tool": "power", "args": {"state": "on"}})   # on now: no toggle
+    assert s.last("cmd.result")["detail"] == "TV is already on" and tv.keys == ["KEY_POWER"]
+    await hub.stop()
+
+
+async def test_power_on_deep_standby_is_wol_only(tmp_path):
+    tv = FakeTV(power="standby", wake_delay_s=0.1)          # REST unreachable: no KEY_POWER
+    hub = await start_hub(tmp_path, tv, profile={"landing": "leave", "key_interval_ms": 0,
+                                                  "wake": {"evidence_timeout_ms": 2000, "ws_wait_ms": 500,
+                                                           "ui_ready_ms": 10, "poll_ms": 50}})
+    s = Rec()
+    await send(hub, s, "cmd.tool", {"tool": "power", "args": {"state": "on"}})
+    r = s.last("cmd.result")
+    assert r["status"] == "verified" and r["data"]["sent"] == ["wol"] and "KEY_POWER" not in tv.keys, r
     await hub.stop()
 
 
