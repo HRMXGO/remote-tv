@@ -162,6 +162,22 @@ class SamsungTvSimTest {
         assertEquals(true, bad.data["not_installed"].bool)
     }
 
+    // launch_app content -> the WebSocket metaTag (REST can't carry launch data). Hub: test_launch_with_a_deep_link.
+    @Test fun launchWithADeepLink() = withSim { sim, tv, _ ->
+        val n = sim.log().size
+        val r = tv.launchApp(YT, "search_query=lofi+beats")
+        assertEquals(Status.VERIFIED, r.status)
+        assertEquals("samsung_ws", r.channel)
+        assertEquals(true, r.tool.args["deep_link"].bool)
+        assertTrue("lofi" !in r.tool.args.toString())                    // the query itself isn't logged
+        val launches = sim.log().drop(n).filter { it["kind"].str == "launch" }
+        assertEquals(listOf(listOf("ws", "DEEP_LINK", "search_query=lofi+beats")),
+            launches.map { listOf(it["channel"].str, it["action_type"].str, it["meta"].str) })
+        val m = sim.log().size
+        tv.launchApp(YT)                                                  // without one: REST first, as before
+        assertEquals(listOf("rest"), sim.log().drop(m).filter { it["kind"].str == "launch" }.map { it["channel"].str })
+    }
+
     @Test fun appListFallsBackToCatalogProbe() = withSim(listOf("--no-installed-apps"),
         cfg = { it.copy(installedAppsTimeoutMs = 300) }) { _, tv, _ ->
         val apps = tv.listApps()

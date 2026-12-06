@@ -23,7 +23,8 @@ interface TvDriver {
     suspend fun prewarm() = connect()
     suspend fun close()
     suspend fun sendKey(key: String, press: String = "Click"): StepResult
-    suspend fun launchApp(appId: String): StepResult
+    /** [metaTag]: launch data for the app (a deep link); null = a plain launch. */
+    suspend fun launchApp(appId: String, metaTag: String? = null): StepResult
     suspend fun listApps(): List<AppInfo>
     suspend fun sendText(text: String, submit: Boolean = false): StepResult
     suspend fun getVolume(): Int?

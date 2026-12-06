@@ -151,6 +151,12 @@ Tools for `tool()` (8.3; args exactly as `hub/remotetv/ai/schema.py`):
 `set_channel{number, direction}`, `get_state{}`. (`navigate_menu`, `run_macro` exist in the
 schema; no stored paths/macros on the phone yet → `unsupported`.)
 
+`launch_app.content`: `null` is a plain launch. A string is deep-link launch data, sent as the
+WebSocket launch's `metaTag` (`action_type` `DEEP_LINK`; REST can't carry it). One non-empty
+line of at most 512 characters, else `FAILED`. Only a direct `tool()` call may set it; Tier 1's
+and the model's is dropped. Same rules as the hub (HUB_API.md, tools); what each app accepts is
+untested.
+
 ## 4. Results
 
 ```kotlin

@@ -232,18 +232,24 @@ class SamsungTVDriver:
         return _r("pointer", args, Status.SENT_UNVERIFIED, "samsung_ws", "sent", delivered=True)
 
     # ------------------------------------------------------------------ apps
-    async def launch_app(self, app_id: str) -> StepResult:
-        args = {"app_id": app_id}
-        channel = "samsung_rest"
-        try:
-            await self.rest.launch(app_id)
-        except TVHttpError as e:
-            if e.status == 404:
-                return _r("launch_app", args, Status.FAILED, channel, "app not installed",
-                          delivered=True, not_installed=True)
-            channel = await self._ws_launch(app_id)
-        except TVUnreachable:
-            channel = await self._ws_launch(app_id)
+    async def launch_app(self, app_id: str, meta_tag: str | None = None) -> StepResult:
+        """[meta_tag]: launch data for the app (a deep link). REST can't carry it, so it goes as a
+        WebSocket DEEP_LINK launch. What each app accepts is undocumented (v4 5.10; tested per app)."""
+        args: dict[str, Any] = {"app_id": app_id}
+        channel: str | None = "samsung_rest"
+        if meta_tag:
+            args["deep_link"] = True                      # the payload itself may be a search: not logged
+            channel = await self._ws_launch(app_id, meta_tag)
+        else:
+            try:
+                await self.rest.launch(app_id)
+            except TVHttpError as e:
+                if e.status == 404:
+                    return _r("launch_app", args, Status.FAILED, "samsung_rest", "app not installed",
+                              delivered=True, not_installed=True)
+                channel = await self._ws_launch(app_id)
+            except TVUnreachable:
+                channel = await self._ws_launch(app_id)
         if channel is None:
             return _r("launch_app", args, Status.FAILED, "samsung_rest",
                       "TV unreachable (REST and WebSocket)", delivered=False)
@@ -265,13 +271,13 @@ class SamsungTVDriver:
         return _r("launch_app", args, Status.SENT_UNVERIFIED, channel,
                   "launch sent; foreground not confirmed", delivered=True, app_status=last)
 
-    async def _ws_launch(self, app_id: str) -> str | None:
+    async def _ws_launch(self, app_id: str, meta_tag: str = "") -> str | None:
         if not await self._ensure_ws():
             return None
+        action = "DEEP_LINK" if meta_tag else self.cfg.launch_action_type
         msg = {"method": "ms.channel.emit",
                "params": {"event": "ed.apps.launch", "to": "host",
-                          "data": {"action_type": self.cfg.launch_action_type, "appId": app_id,
-                                   "metaTag": ""}}}
+                          "data": {"action_type": action, "appId": app_id, "metaTag": meta_tag}}}
         try:
             await self.remote.send(msg)
         except NotConnected:

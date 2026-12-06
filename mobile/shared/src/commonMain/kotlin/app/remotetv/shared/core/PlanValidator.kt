@@ -41,6 +41,20 @@ object PlanValidator {
 
     private fun fmt(d: Double): String = d.toLong().toString()
 
+    const val MAX_CONTENT = 512
+
+    /** launch_app.content (deep-link launch data, sent as the WebSocket metaTag) is opt-in: only a direct
+     *  call from the phone may set it. Tier 1 and the AI never do; theirs is dropped. Hub: content_errors. */
+    private fun contentErrors(i: Int, a: MutableMap<String, JsonElement>, origin: String): String? {
+        val c = a["content"]
+        if (c == null || c is JsonNull) return null
+        if (origin == "tier1" || origin == "tier2") { a["content"] = JsonNull; return null }
+        val s = strOf(c)
+        if (s.isNullOrEmpty() || s.length > MAX_CONTENT || s.any { it.code < 32 })
+            return "step $i: launch_app.content must be a non-empty line of at most $MAX_CONTENT characters"
+        return null
+    }
+
     fun validate(calls: List<ToolCall>, origin: String, text: String, catalog: Catalog, currentVolume: Int?,
                  power: String?): Verdict {
         val v = Verdict(ok = true)
@@ -92,6 +106,7 @@ object PlanValidator {
                             v.confirm += "Open ${catalog.name(appId)} (a store)?"
                     }
                     if (n == "search_app" && strOf(a["query"]) == null) v.errors += "step $i: search_app.query required"
+                    if (n == "launch_app") contentErrors(i, a, origin)?.let { v.errors += it }
                 }
                 "type_text" -> {
                     if (strOf(a["text"]).isNullOrEmpty()) v.errors += "step $i: type_text.text required"

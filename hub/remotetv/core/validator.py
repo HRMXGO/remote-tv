@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass, field
+from typing import Any
 
 from ..interfaces import ToolCall
 from .keys import normalize_key
@@ -23,6 +24,22 @@ class Verdict:
 def _user_asked_for_ok(text: str) -> bool:
     return bool(re.search(r"\b(ok|okay|enter|select|confirm|press ok|click)\b", text.lower()))
 
+
+MAX_CONTENT = 512
+
+
+def content_errors(i: int, a: dict[str, Any], origin: str) -> list[str]:
+    """launch_app.content (deep-link launch data, sent as the WebSocket metaTag) is opt-in: only a
+    direct call from a phone or the API may set it. Tier 1 and the AI never do; theirs is dropped."""
+    c = a.get("content")
+    if c is None:
+        return []
+    if origin in ("tier1", "tier2"):
+        a["content"] = None
+        return []
+    if not isinstance(c, str) or not c or len(c) > MAX_CONTENT or any(ord(ch) < 32 for ch in c):
+        return [f"step {i}: launch_app.content must be a non-empty line of at most {MAX_CONTENT} characters"]
+    return []
 
 def validate(calls: list[ToolCall], *, origin: str, text: str, catalog: Catalog, current_volume: int | None,
              power: str | None, inputs_known: set[str] | None = None) -> Verdict:
@@ -78,6 +95,8 @@ def validate(calls: list[ToolCall], *, origin: str, text: str, catalog: Catalog,
                     v.confirm.append(f"Open {catalog.name(app_id)} (a store)?")
             if n == "search_app" and not isinstance(a.get("query"), str):
                 v.errors.append(f"step {i}: search_app.query required")
+            if n == "launch_app":
+                v.errors.extend(content_errors(i, a, origin))
         elif n == "type_text":
             if not isinstance(a.get("text"), str) or not a["text"]:
                 v.errors.append(f"step {i}: type_text.text required")
