@@ -224,11 +224,18 @@ What the family sees:
    - If the TV's IP changed, run `scripts/tv_up.sh <new IP>`. Reserve the address in your router
      (A5).
 5. **"Turn on" doesn't work** (off works, on doesn't).
-   - Turn on *Power On with Mobile* (A4).
-   - Add both MAC addresses to `[tv]` in `hub/config.toml` (`mac_wired`, `mac_wireless`).
-     `tv_up.sh` prints the Wi-Fi MAC while the TV is on; the TV's About screen shows both.
+   - How the hub turns it on: for a minute or two after it's turned off, the TV is in network
+     standby (it still answers "standby"), and the hub sends it the power key over the remote
+     connection. After that it's in deep standby, where only Wake-on-LAN works, and only with
+     *Power On with Mobile* on. The hub sends the magic packet to 255.255.255.255, to the
+     network's x.x.x.255 and to the TV's address, on ports 9 and 7.
+   - So turn on *Power On with Mobile* (A4): Settings > General > Network > Expert Settings.
+   - The hub learns the TV's MAC by itself: from the TV's device info (on the 2020 TU7000 that's
+     the port in use, wired or Wi-Fi), and as a fallback from this computer's ARP table while the
+     TV is on. Setting `mac_wired` / `mac_wireless` in `[tv]` still works; the TV's About screen
+     shows both.
    - A TV on Wi-Fi often won't wake from deep standby. A network cable is the reliable fix.
-   - If your network isn't the usual `192.168.1.x`, set `wol_host` to your network's broadcast
+   - If your network isn't a /24 like `192.168.1.x`, set `wol_host` to your network's broadcast
      address (for example `192.168.0.255`).
 6. **Volume says "Not supported" or the number looks wrong.**
    - With a soundbar or receiver, the TV's volume number isn't the real loudness. Set

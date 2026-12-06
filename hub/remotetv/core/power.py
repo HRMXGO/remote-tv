@@ -9,6 +9,12 @@ from .router import ChannelRouter, ExecContext
 
 log = logging.getLogger(__name__)
 
+# Same text and hint as the shared PowerSequencer (mobile/shared). Every wake path failed: the TV
+# is in deep standby and doesn't take WoL ("Power On with Mobile" off), or the MAC is wrong.
+POWER_ON_FAILED = ("The TV didn't turn on. Use its remote this time. So this remote can turn it on next time: "
+                   "on the TV, open Settings > General > Network > Expert Settings and turn on Power On with Mobile.")
+POWER_ON_HINT = "power_on_with_mobile"
+
 IR_DISCRETE_ON = "0xE0E09966"
 IR_DISCRETE_OFF = "0xE0E019E6"
 CEC_IMAGE_VIEW_ON = 0x04
@@ -85,7 +91,21 @@ class PowerSequencer:
         was_reachable = st.power == "on"
         standby_strong = st.power in ("standby", "off") and st.evidence.get("power") == "strong"
         sent: list[str] = []
-        # 3. First burst: harmless signals that don't touch the input.
+        # 3a. Network standby: KEY_POWER over the WebSocket. The driver sends it only if the TV's
+        # REST just answered PowerState "standby" (KEY_POWER toggles); deep standby (REST
+        # unreachable) is WoL only. Same order as the shared PowerSequencer.
+        pk = getattr(self.r.driver, "power_key_if_standby", None)
+        if pk is not None:
+            try:
+                r = await asyncio.wait_for(pk(), timeout=5.0)
+                if r.status == Status.SENT_UNVERIFIED:
+                    sent.append("samsung_ws")
+                elif r.status == Status.FAILED:
+                    log.info("KEY_POWER from network standby not sent: %s", r.detail)
+            except Exception as e:
+                log.info("KEY_POWER from network standby failed: %s", e)
+        # 3b. First burst: harmless signals that don't touch the input. WoL can't turn an on TV
+        # off, so it goes after the key anyway.
         try:
             r = await asyncio.wait_for(self.r.driver.wake_on_lan(), timeout=3.0)
             if r.status != Status.FAILED:
@@ -112,7 +132,9 @@ class PowerSequencer:
             else:
                 cec_held = True
         if not sent and not cec_held:
-            return StepResult(call, Status.FAILED, None, "no wake signal could be sent (check the TV's MAC / Power On With Mobile)")
+            return StepResult(call, Status.FAILED, None,
+                              "No wake signal could be sent (the TV's MAC isn't known). " + POWER_ON_FAILED,
+                              {"sent": [], "hint": POWER_ON_HINT})
         # 5. Verify.
         ev = await self._verify_on(ctx, was_reachable, self.p.wake.evidence_timeout_ms)
         # 6. Still not on.
@@ -129,10 +151,9 @@ class PowerSequencer:
             else:
                 return StepResult(call, Status.CANCELLED, None, "Not woken", data={"reason": "user"})
         if ev is None:
-            return StepResult(call, Status.FAILED, sent[0] if sent else None,
-                              f"Sent {', '.join(sent)} but the TV didn't answer within "
-                              f"{self.p.wake.evidence_timeout_ms // 1000} s. Check 'Power On With Mobile' and the TV's MAC address.",
-                              {"sent": sent})
+            log.info("power on: sent %s, no answer within %d ms", sent, self.p.wake.evidence_timeout_ms)
+            return StepResult(call, Status.FAILED, sent[0] if sent else None, POWER_ON_FAILED,
+                              {"sent": sent, "hint": POWER_ON_HINT})
         channel = sent[0] if sent else None
         # 8. Readiness wait: WebSocket connected, then UI-ready.
         ws_ok = await self._wait_ws(ctx)

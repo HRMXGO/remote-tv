@@ -318,6 +318,98 @@ async def test_rest_linger_is_only_weak_evidence():
         assert st.power == "standby" and st.evidence["power"] == "strong"
 
 
+async def test_wol_targets_broadcast_subnet_and_unicast():
+    from remotetv.tv.wol import wol_targets
+    assert wol_targets("255.255.255.255", 9, "192.168.1.236") == [
+        ("255.255.255.255", 9), ("255.255.255.255", 7), ("192.168.1.255", 9), ("192.168.1.255", 7),
+        ("192.168.1.236", 9), ("192.168.1.236", 7)]
+    assert wol_targets("192.168.1.255", 9, "192.168.1.236") == [   # configured subnet broadcast: no duplicate
+        ("192.168.1.255", 9), ("192.168.1.255", 7), ("192.168.1.236", 9), ("192.168.1.236", 7)]
+    assert wol_targets("127.0.0.1", 18009, "127.0.0.1") == [("127.0.0.1", 18009)]   # the sim: its own port only
+    assert wol_targets("255.255.255.255", 9, "living-room-tv.local") == [("255.255.255.255", 9), ("255.255.255.255", 7)]
+
+
+async def test_arp_parsing_macos_and_linux():
+    from remotetv.tv.wol import parse_arp
+    mac_os = "? (192.168.1.236) at 5c:c1:d7:2c:7d:45 on en0 ifscope [ethernet]\n"
+    assert parse_arp(mac_os, "192.168.1.236") == "5c:c1:d7:2c:7d:45"
+    assert parse_arp("? (192.168.1.23) at 0:11:2:a:b:c on en0 ifscope [ethernet]", "192.168.1.23") == "00:11:02:0a:0b:0c"
+    assert parse_arp(mac_os, "192.168.1.23") is None                   # another host's line
+    assert parse_arp("? (192.168.1.236) at (incomplete) on en0 ifscope [ethernet]", "192.168.1.236") is None
+    assert parse_arp("192.168.1.236 (192.168.1.236) -- no entry", "192.168.1.236") is None
+    linux = ("IP address       HW type     Flags       HW address            Mask     Device\n"
+             "192.168.1.236    0x1         0x2         5c:c1:d7:2c:7d:45     *        eth0\n"
+             "192.168.1.9      0x1         0x0         00:00:00:00:00:00     *        eth0\n")
+    assert parse_arp(linux, "192.168.1.236") == "5c:c1:d7:2c:7d:45"
+    assert parse_arp(linux, "192.168.1.9") is None
+
+
+async def test_wol_also_targets_the_port_in_use_learned_from_arp(monkeypatch):
+    """A set whose device-info wifiMac isn't the port in use: ARP adds the port's MAC (the TU7000's
+    wifiMac is already its active wired port, so there both are the same and WoL sends it once)."""
+    import remotetv.tv.driver as driver_mod
+
+    async def fake_arp(ip):
+        return "5c:c1:d7:2c:7d:45"
+    monkeypatch.setattr(driver_mod, "arp_mac", fake_arp)
+    async with sim_and_driver(cfg_kw={"mac_wired": "", "mac_wireless": ""}) as (sim, drv):
+        await drv.device_info()
+        r = await drv.wake_on_lan()
+        assert r.data["macs"] == ["5c:c1:d7:2c:7d:45", "02:00:5E:10:00:01"]
+
+
+async def test_send_wol_to_skips_a_failing_target():
+    import socket
+    from remotetv.tv.wol import magic_packet, send_wol_to
+    rx = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    rx.bind(("127.0.0.1", 0))
+    rx.settimeout(1.0)
+    port = rx.getsockname()[1]
+    try:
+        n = await send_wol_to(["5c:c1:d7:2c:7d:45", "5C-C1-D7-2C-7D-45"], [("::1", 9), ("127.0.0.1", port)],
+                              packets=2, interval_ms=10)
+        assert n == 2                                     # the same MAC once per round; ::1 skipped
+        assert rx.recv(200) == magic_packet("5c:c1:d7:2c:7d:45")
+    finally:
+        rx.close()
+    with pytest.raises(OSError):
+        await send_wol_to(["5c:c1:d7:2c:7d:45"], [("::1", 9)], packets=1)
+
+
+async def test_network_standby_key_power_wakes_it_even_with_wol_ignored():
+    """2020 TU7000: after off, REST answers PowerState "standby" and the WebSocket takes new
+    clients for a while (sim net_standby); KEY_POWER then turns it on. WoL is ignored."""
+    async with sim_and_driver(sim_kw={"net_standby": 3.0, "wol_ignored": True},
+                              cfg_kw={"evidence_strong": ["rest_power_field"]}) as (sim, drv):
+        st = await drv.get_state()
+        assert st.power == "on" and drv.rest_power_state == "on"
+        r = await drv.power_key_if_standby()                     # on: never the toggle
+        assert r.status == Status.UNSUPPORTED and sim.state.power == "on"
+        await drv.send_key("KEY_POWER")
+        await asyncio.sleep(0.2)
+        st = await drv.get_state()
+        assert st.power == "standby" and st.evidence["power"] == "strong" and drv.rest_power_state == "standby"
+        r = await drv.wake_on_lan()
+        assert r.status == Status.SENT_UNVERIFIED                # left, but this TV ignores it
+        r = await drv.power_key_if_standby()
+        assert r.status == Status.SENT_UNVERIFIED and r.channel == "samsung_ws", r
+        st = await drv.wait_until_on(3.0, poll_s=0.05)
+        assert st.power == "on" and sim.state.power == "on"
+        assert any(e["kind"] == "magic_packet" and e.get("ignored") for e in sim.log)
+
+
+async def test_deep_standby_gets_no_key_power():
+    async with sim_and_driver(sim_kw={"net_standby": 0.3}) as (sim, drv):
+        await drv.send_key("KEY_POWER")
+        await asyncio.sleep(0.6)                                 # past network standby: all down
+        st = await drv.get_state()
+        assert st.power == "standby" and drv.rest_power_state is None
+        n = len(sim.log)
+        r = await drv.power_key_if_standby()
+        assert r.status == Status.UNSUPPORTED and r.data["delivered"] is False
+        assert not any(e.get("key") == "KEY_POWER" for e in sim.log[n:])
+
+
 async def test_wol_without_mac_is_unsupported_until_learned():
     async with sim_and_driver(cfg_kw={"mac_wired": "", "mac_wireless": ""}) as (sim, drv):
         await drv.device_info()     # learns wifiMac from REST device info

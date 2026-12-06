@@ -25,8 +25,13 @@ DEFAULT_APPS = [
 class FakeTV:
     def __init__(self, *, power: str = "on", volume: int = 12, muted: bool = False,
                  wake_delay_s: float = 0.05, apps: list[AppInfo] | None = None,
-                 upnp: bool = True, connected: bool = True) -> None:
+                 upnp: bool = True, connected: bool = True, net_standby: bool = False,
+                 wol_ignored: bool = False) -> None:
         self.power = power
+        # Network standby: off, but REST answers PowerState "standby" and the WebSocket takes KEY_POWER.
+        self.net_standby = net_standby
+        # Deep standby with "Power On with Mobile" off: magic packets do nothing.
+        self.wol_ignored = wol_ignored
         self.volume = volume
         self.muted = muted
         self.app: str | None = None
@@ -110,8 +115,31 @@ class FakeTV:
         self.volume = max(0, min(100, int(level)))
         return self._ok("upnp", call)
 
+    @property
+    def rest_power_state(self) -> str | None:
+        """PowerState from REST, like SamsungTVDriver: None when REST doesn't answer."""
+        if self.power == "on":
+            return "on"
+        return "standby" if self.net_standby else None
+
+    def _wake_later(self) -> None:
+        async def _wake() -> None:
+            await asyncio.sleep(self.wake_delay_s)
+            self.power = "on"
+        asyncio.get_running_loop().create_task(_wake())
+
+    async def power_key_if_standby(self) -> StepResult:
+        call = ToolCall("key", {"key": "KEY_POWER"})
+        if self.rest_power_state != "standby":
+            return self._ok("samsung_ws", call, Status.UNSUPPORTED, "the TV didn't report standby", delivered=False)
+        self.keys.append("KEY_POWER")
+        self._wake_later()
+        return self._ok("samsung_ws", call, delivered=True)
+
     async def get_state(self) -> TVState:
         if self.power != "on":
+            if self.net_standby:
+                return TVState(power="standby", evidence={"power": "strong"})
             return TVState(power=None, evidence={})
         return TVState(power="on", volume=self.volume if self.upnp else None,
                        muted=self.muted if self.upnp else None, app=self.app,
@@ -119,11 +147,8 @@ class FakeTV:
 
     async def wake_on_lan(self) -> StepResult:
         self.wol_count += 1
-        if self.power != "on":
-            async def _wake() -> None:
-                await asyncio.sleep(self.wake_delay_s)
-                self.power = "on"
-            asyncio.get_running_loop().create_task(_wake())
+        if self.power != "on" and not self.wol_ignored:
+            self._wake_later()
         return StepResult(ToolCall("power", {"state": "on"}), Status.SENT_UNVERIFIED, "wol")
 
     # optional extras the router uses when present
