@@ -117,6 +117,19 @@ _MEDIA = {
 }
 
 
+# Closing an app: the hub has no proven close for this TV (REST DELETE and KEY_EXIT are untested),
+# so it goes Home, which leaves the app on every Samsung set. Bare "exit" stays the Exit key.
+_CLOSE_BARE = {"close", "quit", "close it", "quit it", "close this", "close app", "quit app", "exit app",
+               "close the app", "quit the app", "exit the app", "close this app", "close current app",
+               "close the current app"}
+_CLOSE = re.compile(r"(?:close|quit|exit|leave|get out of)(?: the)? (.+?)(?: app)?")
+_CLOSE_UNDERSTOOD = "Close {} (back to Home)"
+
+
+def _home(understood: str) -> Match:
+    return Match("tools", [ToolCall("press_keys", {"keys": ["home"], "repeat": 1, "interval_ms": None})], understood)
+
+
 # The TV's own tuner (router source "TV", sent as KEY_TV). Configured input names win over these;
 # a bare "tv" stays ambiguous (power? input?) and is left to Tier 2.
 _TUNER = {"tv", "live tv", "tv tuner", "tuner", "antenna", "regular tv", "normal tv", "broadcast tv",
@@ -255,6 +268,12 @@ def match(raw: str, ctx: Tier1Context) -> Match | None:
         return None
 
     # --- apps -------------------------------------------------------------------
+    if t in _CLOSE_BARE:
+        return _home(_CLOSE_UNDERSTOOD.format("the app"))
+    m = _CLOSE.fullmatch(t)
+    if m:
+        app_id = resolve_name(m.group(1), ctx.apps)
+        return _home(_CLOSE_UNDERSTOOD.format(ctx.app_names.get(app_id, m.group(1)))) if app_id else None
     m = re.fullmatch(r"(open|launch|start|run|go to|put on|watch|show me|show|play)(?: up)? (.+?)(?: app)?", t)
     if m:
         app_id = resolve_name(m.group(2), ctx.apps)
