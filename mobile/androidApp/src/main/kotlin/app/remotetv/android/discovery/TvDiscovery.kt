@@ -34,9 +34,11 @@ class TvDiscovery(private val context: Context) {
                 sock.reuseAddress = true
                 sock.bind(InetSocketAddress(0))
                 sock.soTimeout = 400
-                val msg = mSearch(ST_SAMSUNG).toByteArray()
                 val group = InetAddress.getByName("239.255.255.250")
-                repeat(2) { sock.send(DatagramPacket(msg, msg.size, group, 1900)) }
+                for (st in SEARCH_TARGETS) {
+                    val msg = mSearch(st).toByteArray()
+                    repeat(2) { sock.send(DatagramPacket(msg, msg.size, group, 1900)) }
+                }
                 val deadline = System.currentTimeMillis() + timeoutMs
                 val buf = ByteArray(2048)
                 while (System.currentTimeMillis() < deadline) {
@@ -51,7 +53,7 @@ class TvDiscovery(private val context: Context) {
         } finally {
             lock.release()
         }
-        hosts.map { describe(it, restPort) }
+        keepTvs(hosts.map { describe(it, restPort) })
     }
 
     suspend fun describe(host: String, restPort: Int = 8001): FoundTv = withContext(Dispatchers.IO) {
@@ -66,6 +68,17 @@ class TvDiscovery(private val context: Context) {
 
     companion object {
         const val ST_SAMSUNG = "urn:samsung.com:device:RemoteControlReceiver:1"
+        const val ST_DIAL = "urn:dial-multiscreen-org:service:dial:1"
+        const val ST_RENDERER = "urn:schemas-upnp-org:device:MediaRenderer:1"
+
+        /** A 2020 TU7000 doesn't answer ST_SAMSUNG at all (2026-12-05); it answers DIAL and the UPnP
+         *  MediaRenderer with "SERVER: Samsung-Linux/4.1". Older and newer sets answer ST_SAMSUNG. */
+        val SEARCH_TARGETS = listOf(ST_SAMSUNG, ST_DIAL, ST_RENDERER)
+
+        /** A Samsung soundbar also answers MediaRenderer: keep the hosts whose /api/v2/ named a TV,
+         *  unless none did (then show them all; the owner picks). */
+        fun keepTvs(found: List<FoundTv>): List<FoundTv> =
+            found.filter { it.name != null || it.model != null }.ifEmpty { found }
 
         fun mSearch(st: String): String =
             "M-SEARCH * HTTP/1.1\r\nHOST: 239.255.255.250:1900\r\nMAN: \"ssdp:discover\"\r\nMX: 2\r\nST: $st\r\n\r\n"
