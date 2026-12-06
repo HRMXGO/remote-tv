@@ -1,5 +1,7 @@
 package app.remotetv.shared.core
 
+import app.remotetv.shared.str
+
 import app.remotetv.shared.BrainConfig
 import app.remotetv.shared.BrainPrompt
 import app.remotetv.shared.InputPort
@@ -136,7 +138,24 @@ class BrainCoreTest {
         val b = brain(tv, cfg = BrainConfig(keyIntervalMs = 1, wakeTimeoutMs = 600, uiReadyMs = 10))
         val o = b.tool("power", jsonOf("state" to "on"))
         assertEquals(Status.FAILED, o.status)
-        assertTrue("didn't answer" in o.detail, o.detail)
+        assertEquals(PowerSequencer.NOT_ON, o.detail)
+        assertTrue("Power On with Mobile" in o.detail && "Use its remote" in o.detail)
+        assertEquals(PowerSequencer.HINT_POWER_ON_WITH_MOBILE, o.data["hint"].str)
+    }
+
+    @Test fun powerOnFromNetworkStandbyWithThePowerKey() = runBlocking<Unit> {
+        // 2020 TU7000: WoL ignored ('Power On with Mobile' off), but in network standby the power key wakes it.
+        val tv = FakeTv(power = "standby", connected = false).also { it.netStandby = true; it.wolIgnored = true }
+        val b = brain(tv)
+        val o = b.key("power_on")
+        assertEquals(Status.VERIFIED, o.status, o.detail)
+        assertEquals("samsung_ws", o.channel)
+        assertEquals(1, tv.powerKeys)
+        assertTrue(tv.wolCount >= 1)                                   // WoL still goes, after the key
+        assertEquals("on", tv.power)
+        // Already on: neither is sent again.
+        assertEquals("TV is already on", b.key("power_on").detail)
+        assertEquals(1, tv.powerKeys)
     }
 
     @Test fun powerOffNetworkKeyWithStrongEvidence() = runBlocking<Unit> {

@@ -461,7 +461,7 @@ class SamsungTv(
         if (macs.isEmpty()) return@on r("wake_on_lan", JsonObject(emptyMap()), Status.UNSUPPORTED, "wol",
             "no TV MAC known (set macWired/macWireless)", "delivered" to false)
         val n = try {
-            Wol.send(macs, cfg.wolHost, cfg.wolPort, cfg.wolPackets, cfg.wolIntervalMs)
+            Wol.send(macs, Wol.targets(cfg.wolHost, cfg.wolPort, cfg.host), cfg.wolPackets, cfg.wolIntervalMs)
         } catch (e: Exception) {
             if (e is kotlin.coroutines.cancellation.CancellationException) throw e
             return@on r("wake_on_lan", JsonObject(emptyMap()), Status.FAILED, "wol", e.message ?: "", "delivered" to false)
@@ -470,6 +470,35 @@ class SamsungTv(
         r("wake_on_lan", JsonObject(emptyMap()), Status.SENT_UNVERIFIED, "wol", "$n packets",
             "delivered" to true, "macs" to macs, "packets" to n)
     }
+
+    /**
+     * Network standby (2020 TU7000): for ~2 min after power-off the set still answers REST with
+     * PowerState "standby" and accepts the remote channel; the power key then turns it on. The key
+     * toggles, so it goes only when the TV itself just said "standby" over REST, read again after the
+     * channel is up. REST not answering (deep standby, or a TV busy launching an app) never sends it.
+     */
+    override suspend fun powerKeyIfStandby(): StepResult = on {
+        val args = JsonObject(emptyMap())
+        if (reportedPower() != "standby")
+            return@on r("power_key_if_standby", args, Status.UNSUPPORTED, null, "the TV isn't reporting network standby",
+                "delivered" to false)
+        if (!ensureWs())
+            return@on r("power_key_if_standby", args, Status.FAILED, "samsung_ws",
+                "the remote channel isn't available in standby (${remote.state})", "delivered" to false)
+        if (reportedPower() != "standby")
+            return@on r("power_key_if_standby", args, Status.UNSUPPORTED, null, "the TV left standby", "delivered" to false)
+        val k = sendKeyImpl("KEY_POWER")
+        if (k.status != Status.SENT_UNVERIFIED)
+            return@on r("power_key_if_standby", args, Status.FAILED, "samsung_ws", k.detail, "delivered" to false)
+        wakeSentAt = monoMs()
+        r("power_key_if_standby", args, Status.SENT_UNVERIFIED, "samsung_ws", "sent the power key in network standby",
+            "delivered" to true)
+    }
+
+    /** The TV's own PowerState over REST ("on", "standby", ...), or null when REST doesn't answer. */
+    private suspend fun reportedPower(): String? = try {
+        ((rest.deviceInfo(minOf(1500, cfg.restTimeoutMs))["device"] as? JsonObject)?.get("PowerState").str ?: "").lowercase()
+    } catch (e: TvUnreachable) { null } catch (e: TvHttpError) { null }
 
     /** Poll until REST answers (or timeout). Power evidence is "strong" after an
      *  unreachable->answering transition following WoL. */
