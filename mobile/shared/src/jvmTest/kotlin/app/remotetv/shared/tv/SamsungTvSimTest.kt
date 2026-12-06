@@ -364,6 +364,7 @@ class SamsungTvSimTest {
     @Test fun powerKeyNeverGoesWithoutNetworkStandby() = withSim(listOf("--wake-delay", "0.2", "--rest-linger", "3")) { sim, tv, _ ->
         tv.sendKey("KEY_POWER")
         delay(300)
+        assertEquals("standby", tv.getState().power)
         val linger = tv.powerKeyIfStandby()                                       // REST says standby, remote refused
         assertEquals(Status.FAILED, linger.status, linger.detail)
         assertEquals(false, linger.data["delivered"].bool)
@@ -372,7 +373,10 @@ class SamsungTvSimTest {
         delay(300)
         sim.post("/_sim/power", """{"state":"standby"}""")
         delay(300)
-        assertEquals(Status.UNSUPPORTED, tv.powerKeyIfStandby().status)          // REST down: deep standby
+        tv.getState()                                                             // REST down: deep standby
+        val t0 = System.nanoTime()
+        assertEquals(Status.UNSUPPORTED, tv.powerKeyIfStandby().status)
+        assertTrue((System.nanoTime() - t0) / 1_000_000 < 500, "no second REST read before WoL")
         assertEquals(1, powerKeysSent(sim))
     }
 

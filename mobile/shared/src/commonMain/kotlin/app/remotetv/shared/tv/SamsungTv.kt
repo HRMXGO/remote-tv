@@ -65,6 +65,8 @@ class SamsungTv(
     private var appsCache: List<AppInfo>? = null
     private var wakeSentAt: Long? = null
     private var restReachable: Boolean? = null
+    /** PowerState in the last REST answer ("on", "standby", ...); null = REST didn't answer. Hub: rest_power_state. */
+    private var restPowerState: String? = null
     private var strongOn = false
     var device: JsonObject = JsonObject(emptyMap())
         private set
@@ -479,7 +481,8 @@ class SamsungTv(
      */
     override suspend fun powerKeyIfStandby(): StepResult = on {
         val args = JsonObject(emptyMap())
-        if (reportedPower() != "standby")
+        // The state read just before (powerOn) decides: no second REST timeout before WoL in deep standby.
+        if (restPowerState != "standby")
             return@on r("power_key_if_standby", args, Status.UNSUPPORTED, null, "the TV isn't reporting network standby",
                 "delivered" to false)
         if (!ensureWs())
@@ -534,6 +537,7 @@ class SamsungTv(
             catch (e: TvUnreachable) { JsonObject(emptyMap()) to false } catch (e: TvHttpError) { JsonObject(emptyMap()) to false }
         val prev = restReachable
         restReachable = reachable
+        restPowerState = if (reachable) ((info["device"] as? JsonObject)?.get("PowerState").str ?: "").lowercase() else null
         if (!reachable) {
             strongOn = false
             if (remote.connected && "ws_session" in cfg.evidenceStrong) return TVState(power = "on", evidence = mapOf("power" to "strong"))
