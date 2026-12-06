@@ -63,7 +63,11 @@ class PowerSequencer(private val r: ChannelRouter) {
         val wasReachable = st.power == "on"
         val standbyStrong = (st.power == "standby" || st.power == "off") && st.evidence["power"] == "strong"
         val sent = mutableListOf<String>()
-        // First burst: harmless signals that don't touch the input.
+        // Network standby: the driver sends the power key only if the TV itself just said "standby"
+        // over REST, so it can only turn it on. First, so a WoL that works can't race a toggle.
+        val k = guarded(6000, { null }) { r.driver.powerKeyIfStandby() }
+        if (k != null && k.status == Status.SENT_UNVERIFIED) sent += "samsung_ws"
+        // First burst: harmless signals that don't touch the input (WoL never turns a TV off).
         val w = guarded(3000, { null }) { r.driver.wakeOnLan() }
         if (w != null && w.status != Status.FAILED) sent += "wol"
         if (r.hasCap("wol")) for (mac in r.cfg.tvMacs) {
@@ -82,7 +86,8 @@ class PowerSequencer(private val r: ChannelRouter) {
             } else cecHeld = true
         }
         if (sent.isEmpty() && !cecHeld)
-            return StepResult(call, Status.FAILED, null, "no wake signal could be sent (check the TV's MAC / Power On With Mobile)")
+            return StepResult(call, Status.FAILED, null, "No wake signal could be sent (the TV's MAC isn't known). $NOT_ON",
+                jsonOf("sent" to sent, "hint" to HINT_POWER_ON_WITH_MOBILE))
         var ev = verifyOn(ctx, wasReachable, p.wake.evidenceTimeoutMs)
         if (ev == null && cecHeld) {
             val confirm = ctx.confirm
@@ -96,9 +101,8 @@ class PowerSequencer(private val r: ChannelRouter) {
             }
         }
         if (ev == null)
-            return StepResult(call, Status.FAILED, sent.firstOrNull(),
-                "Sent ${sent.joinToString(", ")} but the TV didn't answer within ${p.wake.evidenceTimeoutMs / 1000} s. " +
-                    "Check 'Power On With Mobile' and the TV's MAC address.", jsonOf("sent" to sent))
+            return StepResult(call, Status.FAILED, sent.firstOrNull(), NOT_ON,
+                jsonOf("sent" to sent, "hint" to HINT_POWER_ON_WITH_MOBILE))
         val channel = sent.firstOrNull()
         val wsOk = waitWs(ctx)
         ctx.sleep(p.wake.uiReadyMs)
@@ -169,6 +173,10 @@ class PowerSequencer(private val r: ChannelRouter) {
     }
 
     companion object {
+        /** Power-on failed on every path: what the user can do (same text as the hub). */
+        const val NOT_ON = "The TV didn't turn on. Use its remote this time. So this remote can turn it on next time: " +
+            "on the TV, open Settings > General > Network > Expert Settings and turn on Power On with Mobile."
+        const val HINT_POWER_ON_WITH_MOBILE = "power_on_with_mobile"
         const val IR_DISCRETE_ON = "0xE0E09966"
         const val IR_DISCRETE_OFF = "0xE0E019E6"
         const val CEC_IMAGE_VIEW_ON = 0x04

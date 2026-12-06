@@ -339,6 +339,43 @@ class SamsungTvSimTest {
         assertEquals(listOf(15, -4), (sim.state()["pointer"] as JsonArray).map { it.int })
     }
 
+    private fun powerKeysSent(sim: SimProcess) =
+        sim.log().count { it["kind"].str == "key" && it["key"].str == "KEY_POWER" }
+
+    // 2020 TU7000: after power-off REST says "standby" and the remote still accepts clients for ~2 min;
+    // WoL is ignored ('Power On with Mobile' off), the power key wakes it.
+    @Test fun powerKeyWakesFromNetworkStandby() = withSim(listOf("--net-standby", "5", "--wake-delay", "0.2", "--wol-ignored")) { sim, tv, _ ->
+        assertEquals(Status.UNSUPPORTED, tv.powerKeyIfStandby().status)          // on: never a toggle
+        assertEquals(0, powerKeysSent(sim))
+        tv.sendKey("KEY_POWER")
+        delay(300)
+        assertEquals("standby", tv.getState().power)
+        assertEquals(Status.SENT_UNVERIFIED, tv.wakeOnLan().status)
+        delay(500)
+        assertEquals("standby", tv.getState().power)                             // WoL ignored
+        val k = tv.powerKeyIfStandby()
+        assertEquals(Status.SENT_UNVERIFIED, k.status, k.detail)
+        assertEquals("samsung_ws", k.channel)
+        assertEquals("on", tv.waitUntilOn(5000, pollMs = 100).power)
+        assertEquals(2, powerKeysSent(sim))
+    }
+
+    // Deep standby (nothing answers) and REST lingering without the remote: the power key is never sent.
+    @Test fun powerKeyNeverGoesWithoutNetworkStandby() = withSim(listOf("--wake-delay", "0.2", "--rest-linger", "3")) { sim, tv, _ ->
+        tv.sendKey("KEY_POWER")
+        delay(300)
+        val linger = tv.powerKeyIfStandby()                                       // REST says standby, remote refused
+        assertEquals(Status.FAILED, linger.status, linger.detail)
+        assertEquals(false, linger.data["delivered"].bool)
+        sim.post("/_sim/faults", """{"rest_linger": 0}""")
+        sim.post("/_sim/power", """{"state":"on"}""")
+        delay(300)
+        sim.post("/_sim/power", """{"state":"standby"}""")
+        delay(300)
+        assertEquals(Status.UNSUPPORTED, tv.powerKeyIfStandby().status)          // REST down: deep standby
+        assertEquals(1, powerKeysSent(sim))
+    }
+
     @Test fun powerOffWolAndEvidence() = withSim(listOf("--wake-delay", "0.3")) { sim, tv, _ ->
         var st = tv.getState()
         assertEquals("on", st.power)

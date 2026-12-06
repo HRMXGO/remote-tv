@@ -93,10 +93,25 @@ class FakeTv(
         else TVState(power = "on", volume = if (upnp) volume else null, muted = if (upnp) muted else null, app = app,
             evidence = mapOf("power" to "strong"))
 
+    /** WoL does nothing ('Power On with Mobile' off). */
+    var wolIgnored = false
+    /** Network standby: the TV reports "standby" over REST and the power key wakes it. */
+    var netStandby = false
+    var powerKeys = 0
+
     override suspend fun wakeOnLan(): StepResult {
         wolCount++
-        if (power != "on") CoroutineScope(Dispatchers.Default).launch { delay(wakeDelayMs); power = "on" }
+        if (power != "on" && !wolIgnored) CoroutineScope(Dispatchers.Default).launch { delay(wakeDelayMs); power = "on" }
         return StepResult(ToolCall("power", jsonOf("state" to "on")), Status.SENT_UNVERIFIED, "wol")
+    }
+
+    override suspend fun powerKeyIfStandby(): StepResult {
+        val call = ToolCall("power_key_if_standby", jsonOf())
+        if (power == "on" || !netStandby) return StepResult(call, Status.UNSUPPORTED, null, "not in network standby")
+        powerKeys++
+        keys += "KEY_POWER"
+        CoroutineScope(Dispatchers.Default).launch { delay(wakeDelayMs); power = "on" }
+        return StepResult(call, Status.SENT_UNVERIFIED, "samsung_ws")
     }
 
     override suspend fun setMute(on: Boolean): StepResult? {

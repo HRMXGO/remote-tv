@@ -1,8 +1,10 @@
 package app.remotetv.shared.core
 
 import app.remotetv.shared.AppInfo
+import app.remotetv.shared.Status
 import app.remotetv.shared.StepResult
 import app.remotetv.shared.TVState
+import app.remotetv.shared.ToolCall
 import kotlinx.serialization.json.JsonObject
 
 /**
@@ -33,6 +35,10 @@ interface TvDriver {
     suspend fun movePointer(dx: Int, dy: Int): StepResult? = null
     suspend fun getState(): TVState
     suspend fun wakeOnLan(): StepResult
+    /** Network standby: the power key, sent only when the TV itself reports PowerState "standby"
+     *  (it toggles). SENT_UNVERIFIED when sent; UNSUPPORTED when the TV isn't in network standby. */
+    suspend fun powerKeyIfStandby(): StepResult =
+        StepResult(ToolCall("power_key_if_standby", JsonObject(emptyMap())), Status.UNSUPPORTED, null, "not supported")
 }
 
 /** Executor reply as the router sees it (8.4 + client-side E_CONN / E_TIMEOUT). */

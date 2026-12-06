@@ -114,6 +114,33 @@ class BrainE2eTest {
         assertTrue(t.status == Status.SENT_UNVERIFIED || t.status == Status.VERIFIED, t.detail)
     }
 
+    private suspend fun simOffThenOn(simArgs: List<String>): Pair<SimProcess, app.remotetv.shared.Outcome> {
+        val sim = SimProcess.start(simArgs); closers += { sim.close() }
+        val b = Python.brain(BrainConfig(tvHost = "127.0.0.1", tvRestPort = sim.portBase + 1, tvWsPort = sim.portBase + 2,
+            tvUpnpPort = sim.portBase + 197, keyIntervalMs = 20, wakeTimeoutMs = 2500, uiReadyMs = 10))
+        closers += { runBlocking { b.stop() } }
+        assertTrue(b.pairTv().ok)
+        val off = b.key("power_off")
+        assertTrue(off.status == Status.VERIFIED || off.status == Status.SENT_UNVERIFIED, off.detail)
+        withTimeout(5000) { while (simState(sim)["power"]!!.jsonPrimitive.content == "on") delay(100) }
+        delay(300)
+        return sim to b.key("power_on")
+    }
+
+    // The owner's 2020 TU7000 (2026-12-05): WoL ignored, but network standby takes the power key.
+    @Test fun powerOnFromNetworkStandbyEndToEnd() = runBlocking<Unit> {
+        val (sim, on) = simOffThenOn(listOf("--net-standby", "20", "--wake-delay", "0.3", "--wol-ignored"))
+        assertEquals(Status.VERIFIED, on.status, on.detail)
+        assertEquals("on", simState(sim)["power"]!!.jsonPrimitive.content)
+    }
+
+    @Test fun powerOnInDeepStandbyFailsWithWhatToDo() = runBlocking<Unit> {
+        val (sim, on) = simOffThenOn(listOf("--wake-delay", "0.3", "--wol-ignored"))
+        assertEquals(Status.FAILED, on.status, on.detail)
+        assertTrue(on.detail.endsWith(PowerSequencer.NOT_ON), on.detail)
+        assertEquals("standby", simState(sim)["power"]!!.jsonPrimitive.content)
+    }
+
     @Test fun deniedPairingIsReported() = runBlocking<Unit> {
         val sim = SimProcess.start(listOf("--pairing", "deny")); closers += { sim.close() }
         val b = Python.brain(BrainConfig(tvHost = "127.0.0.1", tvRestPort = sim.portBase + 1, tvWsPort = sim.portBase + 2,
