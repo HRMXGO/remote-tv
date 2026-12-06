@@ -345,7 +345,8 @@ async def test_arp_parsing_macos_and_linux():
 
 
 async def test_wol_also_targets_the_port_in_use_learned_from_arp(monkeypatch):
-    """A wired TU7000: device info's wifiMac is the Wi-Fi chip; the Ethernet MAC comes from ARP."""
+    """A set whose device-info wifiMac isn't the port in use: ARP adds the port's MAC (the TU7000's
+    wifiMac is already its active wired port, so there both are the same and WoL sends it once)."""
     import remotetv.tv.driver as driver_mod
 
     async def fake_arp(ip):

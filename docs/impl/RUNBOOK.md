@@ -230,9 +230,10 @@ What the family sees:
      *Power On with Mobile* on. The hub sends the magic packet to 255.255.255.255, to the
      network's x.x.x.255 and to the TV's address, on ports 9 and 7.
    - So turn on *Power On with Mobile* (A4): Settings > General > Network > Expert Settings.
-   - The hub learns the TV's MACs by itself: the Wi-Fi MAC from the TV, and the MAC of the port
-     in use (a wired TV's Ethernet MAC) from this computer's ARP table while the TV is on.
-     Setting `mac_wired` / `mac_wireless` in `[tv]` still helps; the TV's About screen shows both.
+   - The hub learns the TV's MAC by itself: from the TV's device info (on the 2020 TU7000 that's
+     the port in use, wired or Wi-Fi), and as a fallback from this computer's ARP table while the
+     TV is on. Setting `mac_wired` / `mac_wireless` in `[tv]` still works; the TV's About screen
+     shows both.
    - A TV on Wi-Fi often won't wake from deep standby. A network cable is the reliable fix.
    - If your network isn't a /24 like `192.168.1.x`, set `wol_host` to your network's broadcast
      address (for example `192.168.0.255`).

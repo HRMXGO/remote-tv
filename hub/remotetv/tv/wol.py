@@ -109,8 +109,8 @@ def parse_arp(text: str, ip: str) -> str | None:
 
 async def arp_mac(ip: str) -> str | None:
     """The MAC this machine's ARP cache has for `ip`: right after the TV answered, that's the
-    network port it actually uses (wired or Wi-Fi). REST's wifiMac is the Wi-Fi chip's even when
-    the TV is wired, and WoL must reach the port in use."""
+    network port it actually uses (wired or Wi-Fi), which WoL must reach. A fallback: REST's
+    wifiMac already names the active port on the 2020 TU7000 (wired), but not every set's may."""
     try:
         ipaddress.IPv4Address(ip)
     except ValueError:

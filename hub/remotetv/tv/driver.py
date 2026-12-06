@@ -159,7 +159,7 @@ class SamsungTVDriver:
         if mac and not self.cfg.mac_wireless and self.tokens.get(self.cfg.tv_id).get(
                 "mac_wireless") != mac:
             self.tokens.update(self.cfg.tv_id, mac_wireless=mac)
-        # The port in use (a wired TV's Ethernet MAC isn't in device info): from ARP, as it just answered.
+        # Fallback for sets whose wifiMac isn't the port in use: ARP, as the TV just answered.
         lan = await arp_mac(self.cfg.host)
         if lan and self.tokens.get(self.cfg.tv_id).get("mac_lan") != lan:
             self.tokens.update(self.cfg.tv_id, mac_lan=lan)
