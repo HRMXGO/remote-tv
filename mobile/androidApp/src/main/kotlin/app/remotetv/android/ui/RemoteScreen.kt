@@ -170,7 +170,7 @@ fun RemoteScreen(vm: RemoteViewModel, modifier: Modifier = Modifier) {
         Spacer(Modifier.height(24.dp))
     }
 
-    if (keyboardOpen) KeyboardSheet(vm, caps.textMethods, onDismiss = { keyboardOpen = false })
+    if (keyboardOpen) KeyboardSheet(vm, onDismiss = { keyboardOpen = false })
     prompt?.let { p ->
         AlertDialog(
             onDismissRequest = { vm.answer("Cancel") },
@@ -344,23 +344,33 @@ private fun VolumeControl(vm: RemoteViewModel, s: TvSnapshot) {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun KeyboardSheet(vm: RemoteViewModel, methods: List<String>, onDismiss: () -> Unit) {
+private fun KeyboardSheet(vm: RemoteViewModel, onDismiss: () -> Unit) {
     var text by remember { mutableStateOf("") }
     var secret by remember { mutableStateOf(false) }
+    val kbd by vm.keyboard.collectAsStateWithLifecycle()
     val focus = remember { FocusRequester() }
-    LaunchedEffect(Unit) { runCatching { focus.requestFocus() } }
-    ModalBottomSheet(onDismissRequest = onDismiss) {
+    LaunchedEffect(Unit) { vm.keyboardOpened(); runCatching { focus.requestFocus() } }
+    val submit = { vm.keyboardSubmit(text, secret); onDismiss() }   // a submit ends the session itself
+    ModalBottomSheet(onDismissRequest = { vm.keyboardClosed(); onDismiss() }) {
         Column(Modifier.padding(16.dp).imePadding(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text("Type on the TV", style = MaterialTheme.typography.titleMedium)
             Text(
-                if (ButtonLogic.typesLive(methods)) "Types on the TV as you type, through the gadget's USB keyboard."
+                if (ButtonLogic.typesLive(kbd?.method)) "Types on the TV as you type, through the gadget's USB keyboard."
                 else "Open a search box on the TV, type here, then Submit. Apps with their own keyboard, " +
                     "like YouTube and Netflix, can't take phone typing.",
                 style = MaterialTheme.typography.bodySmall,
             )
+            val bad = kbd?.let { ButtonLogic.untypable(text, it.charset) }.orEmpty()
             OutlinedTextField(
                 value = text,
-                onValueChange = { text = it; vm.keyboardChanged(it) },
+                onValueChange = { v ->
+                    if (v.length <= (kbd?.maxLen ?: Int.MAX_VALUE)) { text = v; vm.keyboardChanged(v, secret) }
+                },
+                isError = bad.isNotEmpty(),
+                supportingText = if (bad.isEmpty()) null else {
+                    { Text(if (secret) "The USB keyboard can't type some of these characters."
+                           else "The USB keyboard can't type: $bad") }
+                },
                 modifier = Modifier.fillMaxWidth().focusRequester(focus),
                 singleLine = true,
                 visualTransformation = if (secret) PasswordVisualTransformation() else VisualTransformation.None,
@@ -369,12 +379,12 @@ private fun KeyboardSheet(vm: RemoteViewModel, methods: List<String>, onDismiss:
                     keyboardType = if (secret) KeyboardType.Password else KeyboardType.Text,
                     autoCorrectEnabled = false,
                 ),
-                keyboardActions = KeyboardActions(onDone = { vm.keyboardSubmit(text); onDismiss() }),
+                keyboardActions = KeyboardActions(onDone = { submit() }),
             )
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Switch(checked = secret, onCheckedChange = { secret = it })
                 Text(" Hide text (password)", style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
-                TextButton(onClick = { vm.keyboardSubmit(text); onDismiss() }) { Text("Submit") }
+                TextButton(onClick = { submit() }) { Text("Submit") }
             }
         }
     }

@@ -1,5 +1,6 @@
 package app.remotetv.shared.core
 
+import app.remotetv.shared.KeyboardState
 import app.remotetv.shared.Status
 import app.remotetv.shared.StepResult
 import app.remotetv.shared.ToolCall
@@ -41,8 +42,9 @@ class KeyboardManager(private val r: ChannelRouter) {
 
     fun latest(): KbdSession? = sessions.values.lastOrNull { it.open }
 
-    fun setMethod(method: String): KbdSession {
-        val s = latest() ?: open()
+    fun setMethod(method: String): KbdSession = setMethod(latest() ?: open(), method)
+
+    fun setMethod(s: KbdSession, method: String): KbdSession {
         when {
             method == "auto" -> { val (m, why) = choose(); s.method = m; s.reason = why }
             method in available() -> { s.method = method; s.reason = "chosen on the phone" }
@@ -51,6 +53,10 @@ class KeyboardManager(private val r: ChannelRouter) {
         s.typed = ""
         return s
     }
+
+    /** Same fields as the hub's `kbd.state` body. */
+    fun state(s: KbdSession) = KeyboardState(s.open, s.id, s.method, s.reason, s.trigger,
+        if (s.method == "hid_typing") US_CHARSET else "any", MAX_LEN)
 
     suspend fun applyRevision(s: KbdSession, rev: Int, text: String, submit: Boolean, clearFirst: Boolean,
                               ctx: ExecContext): StepResult {
@@ -73,7 +79,9 @@ class KeyboardManager(private val r: ChannelRouter) {
     private suspend fun hid(s: KbdSession, text: String, submit: Boolean, clearFirst: Boolean, ctx: ExecContext,
                             call: ToolCall): StepResult {
         val bad = text.filter { it !in US_LAYOUT }.toSet().sorted()
-        if (bad.isNotEmpty()) return StepResult(call, Status.FAILED, "hid", "can't type '${bad.joinToString("")}' with the USB keyboard")
+        if (bad.isNotEmpty()) return StepResult(call, Status.FAILED, "hid",
+            if (s.secret) "can't type some of these characters with the USB keyboard"   // never echo a secret
+            else "can't type '${bad.joinToString("")}' with the USB keyboard")
         val keys = mutableListOf<Pair<Int, Int>>()
         if (clearFirst) { repeat(MAX_LEN) { keys += BACKSPACE }; s.typed = "" }
         var common = 0
@@ -131,5 +139,7 @@ class KeyboardManager(private val r: ChannelRouter) {
             mapOf('_' to 45, '+' to 46, '{' to 47, '}' to 48, '|' to 49, ':' to 51, '"' to 52, '~' to 53,
                 '<' to 54, '>' to 55, '?' to 56).forEach { (c, u) -> put(c, SHIFT to u) }
         }
+        /** Every character [US_LAYOUT] types, sorted (the hub's US_CHARSET). */
+        val US_CHARSET: String = US_LAYOUT.keys.sorted().joinToString("")
     }
 }

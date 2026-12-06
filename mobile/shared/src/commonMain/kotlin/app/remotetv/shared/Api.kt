@@ -73,6 +73,21 @@ data class StepOutcome(
 
 data class BrainPrompt(val id: String, val question: String, val options: List<String>)
 
+/**
+ * The keyboard the phone is typing into (the hub's `kbd.state`, v4 6.9): the method in force and
+ * what it can take. [charset] is "any" for the TV's own keyboard, or every character the gadget's
+ * USB keyboard (US layout) can type.
+ */
+data class KeyboardState(
+    val open: Boolean,
+    val session: String,
+    val method: String,       // "network_text" | "hid_typing"
+    val reason: String,       // why this method ("chosen on the phone", "no gadget keyboard; ...")
+    val trigger: String,      // "user" | "flow"
+    val charset: String,
+    val maxLen: Int,
+)
+
 data class Outcome(
     val id: String,
     val source: String,             // "key" | "tool" | "text" | "nl"

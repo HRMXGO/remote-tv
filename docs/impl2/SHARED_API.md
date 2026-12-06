@@ -50,6 +50,11 @@ class RemoteBrain(
     suspend fun tool(name: String, args: JsonObject = JsonObject(emptyMap())): Outcome
     suspend fun toolJson(name: String, argsJson: String): Outcome  // Swift-friendly
     suspend fun text(text: String, submit: Boolean = false): Outcome  // keyboard to the TV
+    suspend fun text(text: String, submit: Boolean, secret: Boolean): Outcome  // secret: typed, but "<secret>" in outcomes/logs
+    val keyboard: StateFlow<KeyboardState?>   // hub kbd.state: method in force, reason, charset, maxLen
+    suspend fun openKeyboard(): KeyboardState // text() uses this session until a submit or closeKeyboard()
+    suspend fun setKeyboardMethod(method: String): KeyboardState  // "auto" | "network_text" | "hid_typing"
+    suspend fun closeKeyboard(): KeyboardState?
     suspend fun apps(): List<AppInfo>
 
     // natural language: Tier 1 -> LocalModel chain -> validate -> risk -> dispatch
@@ -62,6 +67,7 @@ class RemoteBrain(
     fun watchOutcomes(onOutcome: (Outcome) -> Unit): Closeable
     fun watchPrompts(onPrompt: (BrainPrompt) -> Unit): Closeable
     fun watchCapabilities(onCaps: (BrainCaps) -> Unit): Closeable
+    fun watchKeyboard(onChange: (KeyboardState) -> Unit): Closeable
 
     val capabilities: StateFlow<BrainCaps>
     val config: BrainConfig                // current config (after configure / pairGadget)

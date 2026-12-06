@@ -371,7 +371,27 @@ class RemoteBrain(
     }
 
     @Throws(Exception::class)
-    suspend fun text(text: String, submit: Boolean = false): Outcome = withContext(serial) { noteUse(); coordinator.text(text, submit) }
+    suspend fun text(text: String, submit: Boolean = false): Outcome = text(text, submit, secret = false)
+
+    /** [secret]: a password or PIN. It is still typed, but kept out of logs and outcomes
+     *  (input "<secret>", no counts). A separate overload so Swift's text(text:submit:) stays. */
+    @Throws(Exception::class)
+    suspend fun text(text: String, submit: Boolean, secret: Boolean): Outcome =
+        withContext(serial) { noteUse(); coordinator.text(text, submit, secret = secret) }
+
+    /** The keyboard the phone types into (hub `kbd.state`): method in force, why, and its limits. */
+    val keyboard: StateFlow<KeyboardState?> get() = coordinator.keyboard
+
+    /** Open (or return) the keyboard session; [text] uses it until a submit or [closeKeyboard]. */
+    @Throws(Exception::class)
+    suspend fun openKeyboard(): KeyboardState = withContext(serial) { coordinator.openKeyboard() }
+
+    /** "auto" | "network_text" | "hid_typing". */
+    @Throws(Exception::class)
+    suspend fun setKeyboardMethod(method: String): KeyboardState = withContext(serial) { coordinator.setKeyboardMethod(method) }
+
+    @Throws(Exception::class)
+    suspend fun closeKeyboard(): KeyboardState? = withContext(serial) { coordinator.closeKeyboard() }
 
     @Throws(Exception::class)
     suspend fun apps(): List<AppInfo> = withContext(serial) {
@@ -412,6 +432,11 @@ class RemoteBrain(
 
     fun watchCapabilities(onCaps: (BrainCaps) -> Unit): Closeable {
         val j = scope.launch { capabilities.collect { onCaps(it) } }
+        return Closeable { j.cancel() }
+    }
+
+    fun watchKeyboard(onChange: (KeyboardState) -> Unit): Closeable {
+        val j = scope.launch { keyboard.collect { if (it != null) onChange(it) } }
         return Closeable { j.cancel() }
     }
 
