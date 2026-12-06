@@ -129,6 +129,11 @@ object Tier1 {
     private val RE_INPUT = Regex("(?:switch|change|go|turn|set)(?: back)?(?: input| source)? to (.+)|(?:input|source) (.+)|(hdmi ?\\d)")
     private val RE_INPUT_PREFIX = Regex("^(?:input|source)\\s+")
     private val RE_HDMI = Regex("hdmi ?(\\d)")
+    // Closing an app: no proven close for this TV (REST DELETE, KEY_EXIT untested), so Home (as the hub).
+    private val CLOSE_BARE = setOf("close", "quit", "close it", "quit it", "close this", "close app", "quit app",
+        "exit app", "close the app", "quit the app", "exit the app", "close this app", "close current app",
+        "close the current app")
+    private val RE_CLOSE = Regex("(?:close|quit|exit|leave|get out of)(?: the)? (.+?)(?: app)?")
     private val RE_APP = Regex("(open|launch|start|run|go to|put on|watch|show me|show|play)(?: up)? (.+?)(?: app)?")
 
     /** The TV's own tuner (router source "TV", sent as KEY_TV). Configured input names win over these;
@@ -264,6 +269,11 @@ object Tier1 {
         }
 
         // apps
+        if (t in CLOSE_BARE) return tools(keys("home", 1), "Close the app (back to Home)")
+        RE_CLOSE.matchEntire(t)?.let { m ->
+            val closeId = resolveName(m.groupValues[1], ctx.apps) ?: return null
+            return tools(keys("home", 1), "Close ${ctx.appNames[closeId] ?: m.groupValues[1]} (back to Home)")
+        }
         RE_APP.matchEntire(t)?.let { m ->
             val appId = resolveName(m.groupValues[2], ctx.apps)
             if (appId != null) return tools(launch(appId), "Open ${ctx.appNames[appId] ?: m.groupValues[2]}")

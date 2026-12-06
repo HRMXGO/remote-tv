@@ -55,6 +55,13 @@ VECTORS = [
     ("put on the antenna", ("switch_input", {"source": "TV"})),
     ("live tv", ("switch_input", {"source": "TV"})),
     ("go back to netflix", ("launch_app", {"app": "3201907018807", "content": None})),
+    # close <app>: Home (no proven app close on this TV); bare "exit" stays the Exit key
+    ("close netflix", ("press_keys", {"keys": ["home"], "repeat": 1, "interval_ms": None})),
+    ("please quit youtube", ("press_keys", {"keys": ["home"], "repeat": 1, "interval_ms": None})),
+    ("exit the netflix app", ("press_keys", {"keys": ["home"], "repeat": 1, "interval_ms": None})),
+    ("get out of netflix", ("press_keys", {"keys": ["home"], "repeat": 1, "interval_ms": None})),
+    ("close the app", ("press_keys", {"keys": ["home"], "repeat": 1, "interval_ms": None})),
+    ("exit", ("press_keys", {"keys": ["exit"], "repeat": 1, "interval_ms": None})),
 ]
 
 DECLINE = [
@@ -68,6 +75,8 @@ DECLINE = [
     "turn on game mode",
     "tv",                                   # bare: power or input? left to Tier 2
     "start the tv",                         # could mean power on
+    "close the door",                       # close: not an app
+    "close netflix and open youtube",       # conjunction
 ]
 
 
