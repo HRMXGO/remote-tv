@@ -63,6 +63,10 @@ class SimOptions:
     allow_delay: float = 0.3       # seconds before "auto" accepts
     wake_delay: float = 2.0        # WoL -> on
     rest_linger: float = 0.0       # REST keeps answering this long after power-off
+    # 2020 TU7000 "network standby" (2026-12-05): for ~2 min after power-off REST answers
+    # (PowerState "standby") and the WSS remote still accepts clients; KEY_POWER then turns it on.
+    net_standby: float = 0.0
+    wol_ignored: bool = False      # magic packets are logged but ignored ('Power On with Mobile' off)
     start_power: str = "on"        # on | standby
     tls: bool = True
     upnp: bool = True
@@ -205,6 +209,24 @@ class SamsungSim:
         else:
             await self._stop_site("rest")
 
+    def _in_net_standby(self) -> bool:
+        return self.state.power != "on" and self.state.off_at is not None and \
+            time.time() - self.state.off_at < self.opts.net_standby
+
+    async def _net_standby_then_down(self, off_at: float) -> None:
+        await asyncio.sleep(self.opts.net_standby)
+        if self.state.power != "on" and self.state.off_at == off_at:   # deep standby now
+            self._record("sim", "deep_standby")
+            await self._net_down_now()
+
+    async def _net_down_now(self) -> None:
+        for ws in list(self._clients):
+            await ws.close()
+        self._clients.clear()
+        await self._stop_site("ws")
+        await self._stop_site("upnp")
+        await self._stop_site("rest")
+
     async def _linger_then_stop_rest(self) -> None:
         await asyncio.sleep(self.opts.rest_linger)
         if self.state.power != "on":
@@ -244,6 +266,18 @@ class SamsungSim:
             self.state.off_at = None
             self.state.foreground = None
             await self._net_up()
+        elif self.opts.net_standby > 0:
+            self.state.off_at = time.time()
+            self.state.ime_open = False
+            for a in self.state.apps.values():
+                a.running = a.visible = False
+            self.state.foreground = None
+            # The set drops its remote clients but accepts new ones (the hub reconnected at 13:56).
+            for ws in list(self._clients):
+                await ws.close()
+            self._clients.clear()
+            await self._stop_site("upnp")
+            self._spawn(self._net_standby_then_down(self.state.off_at))
         else:
             self.state.off_at = time.time()
             self.state.ime_open = False
@@ -256,17 +290,20 @@ class SamsungSim:
         macs = {bytes.fromhex(m.replace(":", "")) for m in (SIM_MAC_WIFI, SIM_MAC_WIRED)}
         ok = len(data) >= 102 and data[:6] == b"\xff" * 6 and \
             any(data[6:102] == m * 16 for m in macs)
-        self._record("wol", "magic_packet", valid=ok, src=str(addr[0]) if addr else None)
-        if ok and self.state.power != "on":
+        self._record("wol", "magic_packet", valid=ok, src=str(addr[0]) if addr else None,
+                     ignored=self.opts.wol_ignored)
+        if ok and self.state.power != "on" and not self.opts.wol_ignored:
             self._spawn(self._wake_later())
 
-    async def _wake_later(self) -> None:
+    async def _wake_later(self, reason: str = "wol") -> None:
         await asyncio.sleep(self.opts.wake_delay)
-        await self.set_power("on", reason="wol")
+        await self.set_power("on", reason=reason)
 
     def _down(self, request: web.Request) -> bool:
         """True if this listener should behave as unreachable right now."""
         if self.state.power == "on":
+            return False
+        if request.app[KIND] in ("rest", "ws") and self._in_net_standby():
             return False
         if request.app[KIND] == "rest" and self.state.off_at is not None and \
                 time.time() - self.state.off_at < self.opts.rest_linger:
@@ -366,14 +403,14 @@ class SamsungSim:
         body = await request.json()
         if "ignore_keys" in body:
             self.opts.ignore_keys = tuple(body["ignore_keys"])
-        for k in ("key_latency", "wake_delay", "rest_linger", "allow_delay"):
+        for k in ("key_latency", "wake_delay", "rest_linger", "allow_delay", "net_standby"):
             if k in body:
                 setattr(self.opts, k, float(body[k]))
         if "installed_app_list" in body:
             self.opts.installed_app_list = bool(body["installed_app_list"])
         if "silent_connects" in body:
             self.opts.silent_connects = int(body["silent_connects"])
-        for k in ("text_needs_broadcast", "commit_on_text"):
+        for k in ("text_needs_broadcast", "commit_on_text", "wol_ignored"):
             if k in body:
                 setattr(self.opts, k, bool(body[k]))
         if "upnp" in body:
@@ -662,6 +699,12 @@ class SamsungSim:
             self._record("ws", "unknown_method", method=method)
 
     async def _key(self, key: str, cmd: str, channel: str = "ws") -> None:
+        if self.state.power != "on" and key == "KEY_POWER" and cmd != "Release" and \
+                key not in self.opts.ignore_keys and self._in_net_standby():
+            # Network standby: the power key turns the set back on.
+            self._record(channel, "key", key=key, cmd=cmd, ignored=False, effect="on")
+            self._spawn(self._wake_later(reason=key))
+            return
         ignored = key in self.opts.ignore_keys or self.state.power != "on"
         entry = self._record(channel, "key", key=key, cmd=cmd, ignored=ignored)
         if ignored or cmd == "Release":

@@ -18,6 +18,10 @@ def main() -> None:
     p.add_argument("--wake-delay", type=float, default=2.0)
     p.add_argument("--rest-linger", type=float, default=0.0,
                    help="seconds REST keeps answering after power-off (real sets: ~60)")
+    p.add_argument("--net-standby", type=float, default=0.0,
+                   help="seconds REST (standby) and the remote keep answering after power-off; "
+                        "KEY_POWER then turns the set on (2020 TU7000: ~120)")
+    p.add_argument("--wol-ignored", action="store_true", help="ignore magic packets ('Power On with Mobile' off)")
     p.add_argument("--start-power", default="on", choices=["on", "standby"])
     p.add_argument("--no-tls", action="store_true", help="serve the B+2 remote as plain ws://")
     p.add_argument("--no-upnp", action="store_true")
@@ -33,7 +37,8 @@ def main() -> None:
         port_base=a.port_base, host=a.host, pairing=a.pairing, allow_delay=a.allow_delay,
         wake_delay=a.wake_delay, rest_linger=a.rest_linger, start_power=a.start_power,
         tls=not a.no_tls, upnp=not a.no_upnp, installed_app_list=not a.no_installed_apps,
-        ignore_keys=tuple(k for k in a.ignore_keys.split(",") if k), key_latency=a.key_latency)
+        ignore_keys=tuple(k for k in a.ignore_keys.split(",") if k), key_latency=a.key_latency,
+        net_standby=a.net_standby, wol_ignored=a.wol_ignored)
 
     async def run() -> None:
         sim = SamsungSim(opts)
