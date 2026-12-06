@@ -40,6 +40,9 @@ fun SettingsScreen(vm: RemoteViewModel, modifier: Modifier = Modifier) {
     val nano by vm.nanoStatus.collectAsStateWithLifecycle()
     val dl by vm.download.collectAsStateWithLifecycle()
     val selfTest by vm.selfTest.collectAsStateWithLifecycle()
+    val tv by vm.state.collectAsStateWithLifecycle()
+    var powerUrl by remember(s.powerModelUrl) { mutableStateOf(s.powerModelUrl) }
+    var wakeUrl by remember(s.aiWakeUrl) { mutableStateOf(s.aiWakeUrl) }
     var inputs by remember(s.inputs) { mutableStateOf(s.inputs) }
     var modelUrl by remember(s.modelUrl) { mutableStateOf(s.modelUrl) }
     var token by remember { mutableStateOf("") }
@@ -56,7 +59,9 @@ fun SettingsScreen(vm: RemoteViewModel, modifier: Modifier = Modifier) {
         Text("On-device AI", style = MaterialTheme.typography.titleMedium)
         Text("Simple commands use the instant fast path. Other requests go to the first available model below, " +
             "and every answer is checked against the same rules and risk policy before anything is sent to the TV. " +
-            "Nothing leaves the phone. Active chain: ${caps.models.joinToString(" → ").ifEmpty { "fast path only" }}",
+            (if (s.powerModelOrNull() != null) "With power mode on, those requests go to your AI computer first. "
+            else "Nothing leaves the phone. ") +
+            "Active chain: ${caps.models.joinToString(" → ").ifEmpty { "fast path only" }}",
             style = MaterialTheme.typography.bodySmall)
 
         Toggle("Gemini Nano (Android AICore)", s.useGeminiNano) { v -> vm.updateSettings { it.copy(useGeminiNano = v) }; vm.refreshNanoStatus() }
@@ -92,6 +97,27 @@ fun SettingsScreen(vm: RemoteViewModel, modifier: Modifier = Modifier) {
 
         OutlinedButton(onClick = { vm.runModelSelfTest() }) { Text("Test the models") }
         selfTest?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+
+        HorizontalDivider()
+        Text("Power mode", style = MaterialTheme.typography.titleMedium)
+        Text("Inkling on your own AI computer (the DGX Spark) answers the requests the fast path can't, before the " +
+            "phone's models. The phone reaches it over Tailscale (keep Tailscale on) or your Wi-Fi. Requests go only " +
+            "to that computer.", style = MaterialTheme.typography.bodySmall)
+        val powerUrlOk = AppSettings.normalizeUrl(powerUrl, AppSettings.MODEL_PATH) != null
+        val wakeUrlOk = wakeUrl.isBlank() || AppSettings.normalizeUrl(wakeUrl) != null
+        OutlinedTextField(value = powerUrl, onValueChange = { powerUrl = it }, label = { Text("Model server") }, placeholder = { Text("http://100.x.y.z:8000/v1") },
+            singleLine = true, isError = powerUrl.isNotBlank() && !powerUrlOk,
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri), modifier = Modifier.fillMaxWidth())
+        OutlinedTextField(value = wakeUrl, onValueChange = { wakeUrl = it }, label = { Text("AI manager (optional)") }, placeholder = { Text("http://100.x.y.z:8090") },
+            singleLine = true, isError = !wakeUrlOk,
+            supportingText = { Text("It starts the model when you open the remote and lets it sleep when idle. Empty: the model is always on.") },
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri), modifier = Modifier.fillMaxWidth())
+        OutlinedButton(onClick = { vm.updateSettings { it.copy(powerModelUrl = powerUrl.trim(), aiWakeUrl = wakeUrl.trim()) } },
+            enabled = (powerUrlOk || powerUrl.isBlank()) && wakeUrlOk) { Text("Save addresses") }
+        val savedOk = AppSettings.normalizeUrl(s.powerModelUrl, AppSettings.MODEL_PATH) != null
+        Toggle("Power mode", s.powerMode && savedOk, enabled = savedOk) { v -> vm.updateSettings { it.copy(powerMode = v) } }
+        if (s.powerModelOrNull() != null)
+            Text("AI computer: ${aiComputerStatus(tv.ai)}", style = MaterialTheme.typography.labelMedium)
 
         HorizontalDivider()
         Text("Voice", style = MaterialTheme.typography.titleMedium)
@@ -154,11 +180,22 @@ fun SettingsScreen(vm: RemoteViewModel, modifier: Modifier = Modifier) {
 }
 
 @Composable
-private fun Toggle(label: String, checked: Boolean, onChange: (Boolean) -> Unit) {
+private fun Toggle(label: String, checked: Boolean, enabled: Boolean = true, onChange: (Boolean) -> Unit) {
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
         Text(label, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
-        Switch(checked = checked, onCheckedChange = onChange)
+        Switch(checked = checked, onCheckedChange = onChange, enabled = enabled)
     }
+}
+
+/** TvSnapshot.ai (the AI manager's state, shared AiWake) as a settings line. */
+internal fun aiComputerStatus(state: String): String = when (state) {
+    "ready" -> "ready"
+    "starting" -> "starting the model (a couple of minutes)"
+    "off" -> "asleep; it wakes when you open the remote"
+    "failed" -> "the model couldn't start"
+    "unreachable" -> "can't reach it. Is it on, and is Tailscale on for this phone?"
+    "none" -> "no AI manager set; the model is assumed to be on"
+    else -> state
 }
 
 @Composable

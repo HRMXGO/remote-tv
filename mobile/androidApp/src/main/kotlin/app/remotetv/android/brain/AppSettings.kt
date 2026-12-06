@@ -3,6 +3,7 @@ package app.remotetv.android.brain
 import android.content.Context
 import app.remotetv.shared.BrainConfig
 import app.remotetv.shared.InputPort
+import java.net.URI
 
 /** Non-secret settings (secrets live in [KeystoreStore]). */
 data class AppSettings(
@@ -25,6 +26,13 @@ data class AppSettings(
     val modelConsent: Boolean = false,
     /** Off by default: if the phone has no on-device recognizer, voice is unavailable. */
     val allowNetworkSpeech: Boolean = false,
+    /** Power mode: Inkling on the family's own AI computer (the DGX Spark), reached over Tailscale or
+     *  the LAN, goes first in the model chain. Off keeps the URLs. */
+    val powerMode: Boolean = false,
+    /** Its OpenAI-compatible model server, e.g. "http://100.x.y.z:8000/v1" (BrainConfig.powerModelUrl). */
+    val powerModelUrl: String = "",
+    /** Its AI manager (deploy/spark), e.g. "http://100.x.y.z:8090"; empty = the model is always on. */
+    val aiWakeUrl: String = "",
 ) {
     fun inputPorts(): List<InputPort> = parseInputs(inputs)
 
@@ -41,7 +49,13 @@ data class AppSettings(
         gadgetPinSha256 = gadgetPin?.let { normalizePin(it) }?.takeIf { it.isNotEmpty() },
         audioOutput = audioOutput,
         inputs = inputPorts(),
-    )
+    ).let { c ->
+        // No usable model server: leave the AI manager alone too (it would start a model nothing uses).
+        powerModelOrNull()?.let { c.withPowerMode(it, normalizeUrl(aiWakeUrl)) } ?: c
+    }
+
+    /** The model server URL when power mode is on and the URL is valid; null otherwise. */
+    fun powerModelOrNull(): String? = if (powerMode) normalizeUrl(powerModelUrl, MODEL_PATH) else null
 
     companion object {
         /** Valid entries only: unknown ports are dropped (see [invalidInputs] for the form). */
@@ -58,6 +72,19 @@ data class AppSettings(
                 val (port, label) = item.split('=', limit = 2).let { it[0].trim() to it.getOrNull(1)?.trim() }
                 InputPort(port.uppercase().replace(" ", ""), label?.takeIf { it.isNotEmpty() })
             }
+
+        /** vLLM serves the OpenAI API under /v1. */
+        const val MODEL_PATH = "/v1"
+
+        /** "http(s)://host[:port][/path]", trimmed and without a trailing slash; [defaultPath] when the URL
+         *  has no path (a model server typed as "http://host:8000"). null when it isn't such a URL. */
+        fun normalizeUrl(text: String, defaultPath: String? = null): String? {
+            val t = text.trim().trimEnd('/')
+            val u = runCatching { URI(t) }.getOrNull() ?: return null
+            if (u.scheme?.lowercase() !in setOf("http", "https") || u.host.isNullOrEmpty()) return null
+            if (u.rawQuery != null || u.rawFragment != null || u.rawUserInfo != null) return null
+            return if (u.rawPath.isNullOrEmpty() && defaultPath != null) t + defaultPath else t
+        }
 
         /** Accepts "AB:CD:..", "abcd..", "sha256/abcd.." -> lowercase hex. */
         fun normalizePin(pin: String): String =
@@ -88,6 +115,9 @@ class SettingsRepo(context: Context) {
             modelUrl = p.getString("modelUrl", d.modelUrl) ?: d.modelUrl,
             modelConsent = p.getBoolean("modelConsent", d.modelConsent),
             allowNetworkSpeech = p.getBoolean("allowNetworkSpeech", d.allowNetworkSpeech),
+            powerMode = p.getBoolean("powerMode", d.powerMode),
+            powerModelUrl = p.getString("powerModelUrl", d.powerModelUrl) ?: d.powerModelUrl,
+            aiWakeUrl = p.getString("aiWakeUrl", d.aiWakeUrl) ?: d.aiWakeUrl,
         )
     }
 
@@ -101,6 +131,8 @@ class SettingsRepo(context: Context) {
             .putBoolean("useGeminiNano", s.useGeminiNano).putBoolean("useLiteRt", s.useLiteRt)
             .putString("modelUrl", s.modelUrl).putBoolean("modelConsent", s.modelConsent)
             .putBoolean("allowNetworkSpeech", s.allowNetworkSpeech)
+            .putBoolean("powerMode", s.powerMode).putString("powerModelUrl", s.powerModelUrl)
+            .putString("aiWakeUrl", s.aiWakeUrl)
             .apply()
     }
 }

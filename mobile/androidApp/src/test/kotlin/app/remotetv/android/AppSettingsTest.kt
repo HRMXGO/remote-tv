@@ -31,5 +31,38 @@ class AppSettingsTest {
         assertEquals(false, c.tvTls)
         assertEquals(18001, c.tvWsPort)
         assertEquals("Remote TV (Android)", c.tvName)
+        assertNull(c.powerModelUrl)
+        assertNull(c.aiWakeUrl)
+    }
+
+    @Test fun powerModeMapsBothUrls() {
+        val on = AppSettings(powerMode = true, powerModelUrl = " http://192.0.2.7:8000/v1/ ", aiWakeUrl = "http://192.0.2.7:8090/")
+            .toBrainConfig()
+        assertEquals("http://192.0.2.7:8000/v1", on.powerModelUrl)
+        assertEquals("http://192.0.2.7:8090", on.aiWakeUrl)
+        // A model server typed without its path gets vLLM's /v1; no AI manager = the model is always on.
+        val bare = AppSettings(powerMode = true, powerModelUrl = "http://192.0.2.7:8000").toBrainConfig()
+        assertEquals("http://192.0.2.7:8000/v1", bare.powerModelUrl)
+        assertNull(bare.aiWakeUrl)
+    }
+
+    @Test fun powerModeOffOrInvalidLeavesTheChainOnDevice() {
+        // Off keeps the addresses but sends nothing to them.
+        val off = AppSettings(powerMode = false, powerModelUrl = "http://192.0.2.7:8000/v1", aiWakeUrl = "http://192.0.2.7:8090")
+        assertNull(off.toBrainConfig().powerModelUrl)
+        assertNull(off.toBrainConfig().aiWakeUrl)
+        // No usable model server: the AI manager isn't woken either (it would start a model nothing uses).
+        for (bad in listOf("", "192.0.2.7:8000", "ftp://192.0.2.7/v1", "http://", "http://192.0.2.7:8000/v1?x=1")) {
+            val c = AppSettings(powerMode = true, powerModelUrl = bad, aiWakeUrl = "http://192.0.2.7:8090").toBrainConfig()
+            assertNull(c.powerModelUrl, bad)
+            assertNull(c.aiWakeUrl, bad)
+        }
+    }
+
+    @Test fun normalizesUrls() {
+        assertEquals("https://spark.tail1234.ts.net/v1", AppSettings.normalizeUrl("https://spark.tail1234.ts.net/v1/"))
+        assertEquals("http://192.0.2.7:8090", AppSettings.normalizeUrl(" http://192.0.2.7:8090 "))
+        assertNull(AppSettings.normalizeUrl("not a url"))
+        assertNull(AppSettings.normalizeUrl("http://user:pw@192.0.2.7:8090"))
     }
 }
