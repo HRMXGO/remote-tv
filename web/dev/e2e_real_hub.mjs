@@ -143,7 +143,9 @@ await step("keyboard", async () => {
   await until("kbd sheet open", () => ev(`!document.querySelector('#kbd-sheet').hidden`));
   await until("method shown", () => ev(`document.querySelector('#kbd-method').textContent`));
   await ev(`(()=>{const i=document.querySelector('#kbd-input');i.value='lo-fi beats';i.dispatchEvent(new Event('input'));})()`);
-  await until("text in TV field", async () => (await sim()).text_field === "lo-fi beats");
+  // Network text (#17): nothing goes while typing; Enter sends the whole text once.
+  await sleep(300);
+  if ((await sim()).text_field) throw new Error("text went to the TV before submit");
   await shot("5-kbd");
   await click("#kbd-submit");
   await until("submitted on TV", async () => (await sim()).submitted.includes("lo-fi beats"));

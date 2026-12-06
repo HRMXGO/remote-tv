@@ -26,6 +26,23 @@ class TvDiscoveryTest {
         assertTrue(m.endsWith("\r\n\r\n"))
     }
 
+    @Test fun findsATvThatAnswersOnlyDialAndMediaRenderer() {
+        // What a 2020 TU7000 sends back (2026-12-05); it ignores ST_SAMSUNG.
+        val dial = "HTTP/1.1 200 OK\r\nCACHE-CONTROL: max-age=1800\r\nEXT:\r\n" +
+            "LOCATION: http://192.0.2.10:7678/nservice/\r\nSERVER: Samsung-Linux/4.1, UPnP/1.0, Samsung_UPnP_SDK/1.0\r\n" +
+            "ST: urn:dial-multiscreen-org:service:dial:1\r\nUSN: uuid:0000::urn:dial-multiscreen-org:service:dial:1\r\n\r\n"
+        assertEquals("192.0.2.10", TvDiscovery.parseSsdp(dial))
+        val targets = TvDiscovery.SEARCH_TARGETS
+        assertTrue(TvDiscovery.ST_DIAL in targets && TvDiscovery.ST_RENDERER in targets && TvDiscovery.ST_SAMSUNG in targets)
+    }
+
+    @Test fun keepsTheHostsThatNamedATv() {
+        val tv = FoundTv("192.0.2.10", "[TV] Living Room", "UN65TU7000", null)
+        val soundbar = FoundTv("192.0.2.11")
+        assertEquals(listOf(tv), TvDiscovery.keepTvs(listOf(soundbar, tv)))
+        assertEquals(listOf(soundbar), TvDiscovery.keepTvs(listOf(soundbar)))   // none named: show what answered
+    }
+
     @Test fun parsesDeviceInfo() {
         val body = """{"device":{"name":"[TV] Living Room","modelName":"QN65Q80C","wifiMac":"02:00:5E:10:00:01","PowerState":"on"},
             "name":"[TV] Living Room","type":"Samsung SmartTV"}"""
