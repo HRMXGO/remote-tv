@@ -65,6 +65,9 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
     private val _busy = MutableStateFlow<String?>(null)
     val busy: StateFlow<String?> = _busy.asStateFlow()
 
+    private val _waking = MutableStateFlow(false)
+    val waking: StateFlow<Boolean> = _waking.asStateFlow()
+
     private val _setupMessage = MutableStateFlow<String?>(null)
     val setupMessage: StateFlow<String?> = _setupMessage.asStateFlow()
 
@@ -102,14 +105,25 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
                 if (s.tv == LinkState.CONNECTED) refreshApps()
             }
         }
-        refreshNanoStatus()
+        viewModelScope.launch {
+            // Drop cached app list immediately when switching to a different TV host.
+            holder.settings.distinctUntilChangedBy { it.tvHost?.trim() }.collect {
+                _apps.value = emptyList()
+            }
+        }
     }
 
+    fun markFirstReadyFrame() = holder.markFirstReadyFrame("remote")
+
     // ---- Tier 0 buttons -----------------------------------------------------------------
-    fun key(k: String) = viewModelScope.launch { brain.key(k) }
+    fun key(k: String) {
+        if (!ButtonLogic.canDispatchRemoteCommand(state.value.tv)) return
+        viewModelScope.launch { brain.key(k) }
+    }
 
     /** Press-and-hold (4.8): keyDown, refresh every 100 ms while held, keyUp. */
     fun holdKey(k: String): HoldHandle {
+        if (!ButtonLogic.canDispatchRemoteCommand(state.value.tv)) return HoldHandle {}
         val id = UUID.randomUUID().toString()
         val refresher = viewModelScope.launch {
             brain.keyDown(k, id)
@@ -118,26 +132,59 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
         return HoldHandle { refresher.cancel(); viewModelScope.launch { brain.keyUp(id) } }
     }
 
-    fun pointer(dx: Int, dy: Int, click: Boolean = false) = viewModelScope.launch { brain.pointer(dx, dy, click) }
+    fun pointer(dx: Int, dy: Int, click: Boolean = false) {
+        if (!ButtonLogic.canDispatchRemoteCommand(state.value.tv)) return
+        viewModelScope.launch { brain.pointer(dx, dy, click) }
+    }
 
     // ---- tools from buttons ---------------------------------------------------------------
-    fun tool(name: String, args: JsonObject = JsonObject(emptyMap())) = viewModelScope.launch { brain.tool(name, args) }
+    fun tool(name: String, args: JsonObject = JsonObject(emptyMap())) {
+        if (!ButtonLogic.canDispatchRemoteCommand(state.value.tv)) return
+        viewModelScope.launch { brain.tool(name, args) }
+    }
 
     fun launchApp(app: AppInfo) = tool("launch_app", buildJsonObject { put("app", app.appId); put("content", JsonNull) })
     fun switchInput(port: String) = tool("switch_input", buildJsonObject { put("source", port) })
     fun setVolume(level: Int) = tool("set_volume", buildJsonObject { put("level", level.coerceIn(0, 100)) })
-    fun power(on: Boolean) = tool("power", buildJsonObject { put("state", if (on) "on" else "off") })
+    fun power(on: Boolean) {
+        if (on && state.value.tv != LinkState.CONNECTED) {
+            wakeTv()
+        } else if (on) {
+            tool("power", buildJsonObject { put("state", "on") })
+        } else if (ButtonLogic.canDispatchRemoteCommand(state.value.tv)) {
+            tool("power", buildJsonObject { put("state", "off") })
+        }
+    }
+
+    /** Explicit disconnected ON wake: coalesces rapid taps and fires saved-target WoL immediately. */
+    fun wakeTv() {
+        if (_waking.value) return
+        viewModelScope.launch {
+            _waking.value = true
+            try {
+                brain.wakeTv()
+            } finally {
+                _waking.value = false
+            }
+        }
+    }
     fun mute(current: Boolean?) = tool("mute", JsonObject(mapOf("on" to ButtonLogic.muteArg(current))))
 
-    fun refreshApps() = viewModelScope.launch {
-        runCatching { brain.apps() }.onSuccess { if (it.isNotEmpty()) _apps.value = it }
+    fun refreshApps() {
+        if (!ButtonLogic.canDispatchRemoteCommand(state.value.tv)) return
+        viewModelScope.launch {
+            runCatching { brain.apps() }.onSuccess { if (it.isNotEmpty()) _apps.value = it }
+        }
     }
 
     // ---- keyboard to the TV (whole field, debounced 50 ms; v4 6.9) -------------------------
     /** The keyboard session in force (method, why, charset, max length), as the hub's kbd.state. */
     val keyboard: StateFlow<KeyboardState?> = brain.keyboard
 
-    fun keyboardOpened() { viewModelScope.launch { brain.openKeyboard() } }
+    fun keyboardOpened() {
+        if (!ButtonLogic.canDispatchRemoteCommand(state.value.tv)) return
+        viewModelScope.launch { brain.openKeyboard() }
+    }
 
     /** Sheet dismissed without Submit. */
     fun keyboardClosed() {
@@ -149,6 +196,7 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
      *  the text once, on Submit: a 2020 TU7000 commits the first string it gets and closes the field.
      *  [secret] (the "Hide text" switch) keeps the text out of logs and outcomes. */
     fun keyboardChanged(text: String, secret: Boolean) {
+        if (!ButtonLogic.canDispatchRemoteCommand(state.value.tv)) return
         if (!ButtonLogic.typesLive(keyboard.value?.method)) return
         textJob?.cancel()
         textJob = viewModelScope.launch { delay(50); brain.text(text, submit = false, secret = secret) }
@@ -156,11 +204,13 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
 
     fun keyboardSubmit(text: String, secret: Boolean) {
         textJob?.cancel()
+        if (!ButtonLogic.canDispatchRemoteCommand(state.value.tv)) return
         viewModelScope.launch { brain.text(text, submit = true, secret = secret) }
     }
 
     // ---- natural language --------------------------------------------------------------
     fun request(utterance: String) {
+        if (!ButtonLogic.canDispatchRemoteCommand(state.value.tv)) return
         val u = utterance.trim()
         if (u.isEmpty()) return
         nlText.value = ""
@@ -214,7 +264,12 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun chooseTv(tv: FoundTv) {
-        holder.update { it.copy(tvHost = tv.host, tvMac = tv.mac ?: it.tvMac) }
+        holder.update {
+            it.copy(
+                tvHost = tv.host,
+                tvMac = AppSettings.resolvedTvMac(it.tvHost, it.tvMac, tv.host, tv.mac),
+            )
+        }
         _setupMessage.value = "Selected ${tv.name ?: tv.host}. Now pair with the TV."
     }
 
@@ -222,7 +277,12 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
         val h = host.trim()
         if (h.isEmpty()) return@launch
         val info = discovery.describe(h, settings.value.tvRestPort)
-        holder.update { it.copy(tvHost = h, tvMac = info.mac ?: it.tvMac) }
+        holder.update {
+            it.copy(
+                tvHost = h,
+                tvMac = AppSettings.resolvedTvMac(it.tvHost, it.tvMac, h, info.mac),
+            )
+        }
         _setupMessage.value = if (info.name != null) "Found ${info.name}${info.model?.let { " ($it)" } ?: ""}." else
             "Saved $h. The TV did not answer yet; pairing will retry."
     }

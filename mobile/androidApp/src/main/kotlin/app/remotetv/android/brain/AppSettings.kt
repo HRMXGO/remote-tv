@@ -89,6 +89,13 @@ data class AppSettings(
         /** Accepts "AB:CD:..", "abcd..", "sha256/abcd.." -> lowercase hex. */
         fun normalizePin(pin: String): String =
             pin.trim().removePrefix("sha256/").removePrefix("SHA256:").filter { it.isLetterOrDigit() }.lowercase()
+
+        /** Resolve the MAC when selecting or updating a TV host: never carry a previous host's MAC onto a new host. */
+        fun resolvedTvMac(currentHost: String?, currentMac: String?, nextHost: String, nextMac: String?): String? {
+            val sameHost = currentHost?.trim()?.equals(nextHost.trim(), ignoreCase = true) == true
+            val candidate = nextMac?.trim()?.takeIf { it.isNotEmpty() }
+            return candidate ?: if (sameHost) currentMac?.trim()?.takeIf { it.isNotEmpty() } else null
+        }
     }
 }
 

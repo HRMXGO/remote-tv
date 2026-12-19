@@ -99,14 +99,21 @@ class FakeTv(
 
     /** WoL does nothing ('Power On with Mobile' off). */
     var wolIgnored = false
+    /** Simulate absent TV MAC (UNSUPPORTED). */
+    var wolUnsupported = false
+    /** Simulate UDP send failure (FAILED). */
+    var wolFailed = false
     /** Network standby: the TV reports "standby" over REST and the power key wakes it. */
     var netStandby = false
     var powerKeys = 0
+    override val hasObservedStandby: Boolean get() = netStandby
 
     override suspend fun wakeOnLan(): StepResult {
+        if (wolUnsupported) return StepResult(ToolCall("wake_on_lan"), Status.UNSUPPORTED, "wol", "no TV MAC known", jsonOf("delivered" to false))
+        if (wolFailed) return StepResult(ToolCall("wake_on_lan"), Status.FAILED, "wol", "no datagrams sent", jsonOf("delivered" to false))
         wolCount++
         if (power != "on" && !wolIgnored) CoroutineScope(Dispatchers.Default).launch { delay(wakeDelayMs); power = "on" }
-        return StepResult(ToolCall("power", jsonOf("state" to "on")), Status.SENT_UNVERIFIED, "wol")
+        return StepResult(ToolCall("power", jsonOf("state" to "on")), Status.SENT_UNVERIFIED, "wol", data = jsonOf("delivered" to true))
     }
 
     override suspend fun powerKeyIfStandby(): StepResult {

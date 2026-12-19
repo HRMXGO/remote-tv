@@ -301,6 +301,10 @@ The connection is plain HTTP to the machine's Tailscale address. Android already
 
 ## Changes
 
+v1.2 → v1.3 (2026-12-18, android-instant-ready lane), additive + readiness semantics:
+- Added: `RemoteBrain.startSaved()`, `RemoteBrain.resumeSaved()`, `RemoteBrain.wakeTv()`, `RemoteBrain.timingLog`; `TvDriver.connectSaved()`, `checkLiveness()`, `noteFreshBootEvidence()`, `hasObservedStandby`; `ConnState.NEEDS_PAIRING`; `Wol.normalizeMac()` / `Wol.isValidMac()`. Existing `BrainConfig` and `RemoteBrain.start()` signatures/defaults for Swift and legacy integrations are unchanged.
+- **[semantics]** `ConnState.DEGRADED` maps to `LinkState.UNREACHABLE` (never `CONNECTED`), `LinkState.CONNECTED` publishes from driver events before catalog/state polls, `pairTv()` returns promptly once authenticated, `configure()` updates `ChannelRouter.cfg` and invalidates in-flight catalog/state on host change, and OkHttp WebSocket ping keepalive is wired on Android/JVM.
+
 v1.1 → v1.2 (2026-12-05, AI-on-demand lane), additive only:
 - Added: `BrainConfig.powerModelUrl/powerModelId/powerModelTimeoutMs/aiWakeUrl/aiKeepaliveMs/aiWakeTimeoutMs/aiActiveWindowMs`
   and `withPowerMode()`; `RemoteBrain.setForeground()`; `TvSnapshot.ai`; `ai.OpenAiCompatModel`,

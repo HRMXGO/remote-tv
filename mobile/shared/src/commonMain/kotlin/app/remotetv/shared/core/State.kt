@@ -28,6 +28,9 @@ class ChannelHealth {
 
     fun isDown(channel: String): Boolean = downUntil[channel]?.let { monoMs() < it } ?: false
     fun status(channel: String): String = if (isDown(channel)) "down" else if (channel in ok) "ok" else "unknown"
+    fun clear(channel: String) {
+        ok.remove(channel); fail.remove(channel); lastError.remove(channel); downUntil.remove(channel)
+    }
 
     companion object { const val DEMOTE_MS = 10_000L }
 }
@@ -55,6 +58,18 @@ class StateStore(val tvId: String, audioOutput: String) {
     fun get(name: String): Any? = f.getValue(name).value
 
     fun powerStrongOn(): Boolean = f.getValue("power").let { it.value == "on" && it.evidence == "strong" }
+
+    fun clearTvState() {
+        val before = snapshotValues()
+        for (k in listOf("power", "app", "input", "volume", "mute")) {
+            val fld = f.getValue(k)
+            fld.value = null; fld.source = null; fld.evidence = null; fld.ts = null
+        }
+        channels.remove("samsung_ws")
+        health.clear("samsung_ws")
+        health.clear("upnp")
+        if (snapshotValues() != before) changed()
+    }
 
     fun applyTvState(st: TVState, source: String = "tv") {
         val before = snapshotValues()

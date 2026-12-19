@@ -2,6 +2,7 @@ package app.remotetv.android
 
 import app.remotetv.android.brain.AppSettings
 import app.remotetv.android.ui.ButtonLogic
+import app.remotetv.android.ui.RemoteSurface
 import app.remotetv.shared.InputPort
 import app.remotetv.shared.LinkState
 import app.remotetv.shared.TvSnapshot
@@ -61,5 +62,60 @@ class ButtonLogicTest {
         assertTrue(AppSettings.isKnownPort("HDMI4"))
         assertFalse(AppSettings.isKnownPort("HDMI"))
         assertFalse(AppSettings.isKnownPort("HDMI10"))
+    }
+
+    @Test fun remoteSurfaceGatesFullControlsOnAuthenticatedConnection() {
+        val host = "192.0.2.10"
+        // First-time setup (no saved host or ABSENT link).
+        assertEquals(RemoteSurface.SETUP, ButtonLogic.remoteSurface(null, LinkState.ABSENT))
+        assertEquals(RemoteSurface.SETUP, ButtonLogic.remoteSurface("  ", LinkState.CONNECTING))
+        assertEquals(RemoteSurface.SETUP, ButtonLogic.remoteSurface(host, LinkState.ABSENT))
+
+        // Startup (CONNECTING) and drop/offline (UNREACHABLE, incl. mapped DEGRADED) -> lightweight power action.
+        assertEquals(RemoteSurface.POWER_READY, ButtonLogic.remoteSurface(host, LinkState.CONNECTING))
+        assertEquals(RemoteSurface.POWER_READY, ButtonLogic.remoteSurface(host, LinkState.UNREACHABLE))
+
+        // Genuine pairing or refusal error -> explicit user action surface.
+        assertEquals(RemoteSurface.NEEDS_ACTION, ButtonLogic.remoteSurface(host, LinkState.NEEDS_PAIRING))
+        assertEquals(RemoteSurface.NEEDS_ACTION, ButtonLogic.remoteSurface(host, LinkState.DENIED))
+
+        // Only active authenticated CONNECTED renders the full remote.
+        assertEquals(RemoteSurface.FULL_REMOTE, ButtonLogic.remoteSurface(host, LinkState.CONNECTED))
+
+        // Host change back to connecting/unpaired immediately leaves FULL_REMOTE.
+        assertEquals(RemoteSurface.POWER_READY, ButtonLogic.remoteSurface("192.0.2.20", LinkState.CONNECTING))
+        assertEquals(RemoteSurface.NEEDS_ACTION, ButtonLogic.remoteSurface("192.0.2.20", LinkState.NEEDS_PAIRING))
+    }
+
+    @Test fun powerActionIssuesSafeOnWhenDisconnectedOrUnknownAndOffOnlyWhenConnectedOn() {
+        // Disconnected states always issue explicit ON, even with stale "on"/"art" power.
+        for (link in listOf(LinkState.ABSENT, LinkState.CONNECTING, LinkState.UNREACHABLE, LinkState.NEEDS_PAIRING, LinkState.DENIED)) {
+            for (p in listOf(null, "standby", "off", "on", "art")) {
+                assertTrue(ButtonLogic.powerAction(link, p), "link=$link power=$p must issue ON")
+            }
+        }
+        // Connected: on/art -> OFF; standby/off/unknown -> safe ON without dialog.
+        assertFalse(ButtonLogic.powerAction(LinkState.CONNECTED, "on"))
+        assertFalse(ButtonLogic.powerAction(LinkState.CONNECTED, "art"))
+        assertTrue(ButtonLogic.powerAction(LinkState.CONNECTED, "standby"))
+        assertTrue(ButtonLogic.powerAction(LinkState.CONNECTED, "off"))
+        assertTrue(ButtonLogic.powerAction(LinkState.CONNECTED, null))
+    }
+
+    @Test fun commandAndTileDispatchGateOnAuthenticatedLinkAndCurrentHost() {
+        for (link in LinkState.entries) {
+            assertEquals(link == LinkState.CONNECTED, ButtonLogic.canDispatchRemoteCommand(link))
+        }
+        // Tile click allowed only when connected and configured host matches the rendered host.
+        assertTrue(ButtonLogic.canDispatchTileClick(LinkState.CONNECTED, "192.0.2.10", "192.0.2.10"))
+        assertTrue(ButtonLogic.canDispatchTileClick(LinkState.CONNECTED, " 192.0.2.10 ", "192.0.2.10"))
+        assertFalse(ButtonLogic.canDispatchTileClick(LinkState.UNREACHABLE, "192.0.2.10", "192.0.2.10"))
+        assertFalse(ButtonLogic.canDispatchTileClick(LinkState.CONNECTING, "192.0.2.10", "192.0.2.10"))
+        assertFalse(ButtonLogic.canDispatchTileClick(LinkState.NEEDS_PAIRING, "192.0.2.10", "192.0.2.10"))
+        assertFalse(ButtonLogic.canDispatchTileClick(LinkState.DENIED, "192.0.2.10", "192.0.2.10"))
+        // Host changed between tile render and click -> stale click dropped.
+        assertFalse(ButtonLogic.canDispatchTileClick(LinkState.CONNECTED, "192.0.2.10", "192.0.2.20"))
+        assertFalse(ButtonLogic.canDispatchTileClick(LinkState.CONNECTED, null, "192.0.2.20"))
+        assertFalse(ButtonLogic.canDispatchTileClick(LinkState.CONNECTED, "192.0.2.10", ""))
     }
 }

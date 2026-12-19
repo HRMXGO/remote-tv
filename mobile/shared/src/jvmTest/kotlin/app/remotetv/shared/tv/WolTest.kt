@@ -7,8 +7,21 @@ import java.net.InetAddress
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
 
 class WolTest {
+    @Test fun normalizesAndValidatesMacs() {
+        assertEquals("02:00:5E:10:00:02", Wol.normalizeMac("02-00-5e-10-00-02"))
+        assertEquals("AA:BB:CC:DD:EE:FF", Wol.normalizeMac("aabb.ccdd.eeff"))
+        assertTrue(Wol.isValidMac("02:00:5E:10:00:02"))
+        assertFalse(Wol.isValidMac(null))
+        assertFalse(Wol.isValidMac(""))
+        assertFalse(Wol.isValidMac("not-a-mac"))
+        assertNull(Wol.normalizeMac("00:00:00:00:00:00"))
+        assertNull(Wol.normalizeMac("ff:ff:ff:ff:ff:ff"))
+    }
     @Test fun targetsAddTheSubnetBroadcastTheTvAndPort7() {
         // Hub: test_wol_targets.
         assertEquals(

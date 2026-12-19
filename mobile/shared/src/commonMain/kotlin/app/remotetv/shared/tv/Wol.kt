@@ -11,6 +11,17 @@ import kotlinx.io.write
 
 /** Wake-on-LAN magic packets (hub/remotetv/tv/wol.py). */
 object Wol {
+    /** Canonical uppercase AA:BB:CC:DD:EE:FF when [mac] is a valid non-zero, non-broadcast MAC; null otherwise. */
+    fun normalizeMac(mac: String?): String? {
+        val hex = mac?.trim()?.replace(":", "")?.replace("-", "")?.replace(".", "") ?: return null
+        if (hex.length != 12 || !hex.all { it.isDigit() || it.lowercaseChar() in 'a'..'f' }) return null
+        val upper = hex.uppercase()
+        if (upper == "000000000000" || upper == "FFFFFFFFFFFF") return null
+        return (0 until 12 step 2).joinToString(":") { upper.substring(it, it + 2) }
+    }
+
+    fun isValidMac(mac: String?): Boolean = normalizeMac(mac) != null
+
     fun magicPacket(mac: String): ByteArray {
         val hex = mac.replace(":", "").replace("-", "").replace(".", "")
         require(hex.length == 12 && hex.all { it.isDigit() || it.lowercaseChar() in 'a'..'f' }) { "bad MAC: $mac" }
@@ -42,9 +53,18 @@ object Wol {
         send(macs, listOf(host to port), packets, intervalMs)
 
     /** Send `packets` rounds to every MAC at every target. A target that can't be sent to (no route)
-     *  is skipped; throws only when no datagram at all left. Returns the number sent. */
-    suspend fun send(macs: List<String>, targets: List<Pair<String, Int>>, packets: Int = 3, intervalMs: Long = 100): Int {
+     *  is skipped; throws when no datagram at all left. Returns the number sent. */
+    suspend fun send(
+        macs: List<String>,
+        targets: List<Pair<String, Int>>,
+        packets: Int = 3,
+        intervalMs: Long = 100,
+        onFirstPacket: (() -> Unit)? = null,
+    ): Int {
         val payloads = macs.map { magicPacket(it) }
+        if (payloads.isEmpty() || targets.isEmpty() || packets <= 0) {
+            throw IllegalArgumentException("no Wake-on-LAN targets or MACs")
+        }
         val selector = SelectorManager(Dispatchers.Default)
         var sent = 0
         var firstError: Exception? = null
@@ -56,6 +76,7 @@ object Wol {
                     for (a in addrs) for (p in payloads) {
                         try {
                             sock.send(Datagram(buildPacket { write(p) }, a))
+                            if (sent == 0) onFirstPacket?.invoke()
                             sent++
                         } catch (e: Exception) {
                             if (e is kotlin.coroutines.cancellation.CancellationException) throw e
@@ -70,7 +91,7 @@ object Wol {
         } finally {
             selector.close()
         }
-        if (sent == 0) firstError?.let { throw it }
+        if (sent == 0) throw (firstError ?: IllegalStateException("no Wake-on-LAN datagrams sent"))
         return sent
     }
 }

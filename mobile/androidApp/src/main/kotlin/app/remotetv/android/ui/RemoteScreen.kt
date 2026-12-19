@@ -41,6 +41,7 @@ import androidx.compose.material.icons.filled.PowerSettingsNew
 import androidx.compose.material.icons.filled.Remove
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
+import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
@@ -48,6 +49,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Switch
@@ -85,92 +87,110 @@ import app.remotetv.shared.TvSnapshot
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun RemoteScreen(vm: RemoteViewModel, modifier: Modifier = Modifier) {
+fun RemoteScreen(
+    vm: RemoteViewModel,
+    modifier: Modifier = Modifier,
+    onOpenSetup: () -> Unit = {},
+    onOpenSettings: () -> Unit = {},
+) {
     val s by vm.state.collectAsStateWithLifecycle()
     val caps by vm.caps.collectAsStateWithLifecycle()
     val apps by vm.apps.collectAsStateWithLifecycle()
     val feed by vm.feed.collectAsStateWithLifecycle()
     val prompt by vm.prompt.collectAsStateWithLifecycle()
     val busy by vm.busy.collectAsStateWithLifecycle()
+    val waking by vm.waking.collectAsStateWithLifecycle()
     val settings by vm.settings.collectAsStateWithLifecycle()
     var keyboardOpen by remember { mutableStateOf(false) }
     var usePad by rememberSaveable { mutableStateOf(false) }
     var pointerMode by remember { mutableStateOf(false) }
-    var askPower by remember { mutableStateOf(false) }
+    val surface = ButtonLogic.remoteSurface(settings.tvHost, s.tv)
+
+    LaunchedEffect(surface) {
+        if (surface == RemoteSurface.FULL_REMOTE) {
+            vm.markFirstReadyFrame()
+        } else {
+            keyboardOpen = false
+        }
+    }
 
     Column(
         modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp).imePadding(),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        StatusBanner(s, apps.firstOrNull { it.appId == s.app }?.name)
-        TalkArea(vm, busy)
-        NlBox(vm)
-        Feed(vm, feed)
+        StatusBanner(s, if (surface == RemoteSurface.FULL_REMOTE) apps.firstOrNull { it.appId == s.app }?.name else null)
 
-        // quick controls
-        ButtonRow {
-            RepeatKey("Power", {
-                ButtonLogic.powerTarget(s.power)?.let { vm.power(it) } ?: run { askPower = true }
-            }, icon = Icons.Filled.PowerSettingsNew)
-            RepeatKey("Home", { vm.key("home") }, icon = Icons.Filled.Home)
-            RepeatKey("Back", { vm.key("back") }, icon = Icons.AutoMirrored.Filled.ArrowBack)
-            RepeatKey("Play/pause", { vm.key("play_pause") }, icon = Icons.Filled.PlayArrow)
-            RepeatKey("Keyboard", { keyboardOpen = true }, icon = Icons.Filled.Keyboard)
-        }
-        VolumeControl(vm, s)
-        if (askPower) {
-            AlertDialog(
-                onDismissRequest = { askPower = false },
-                title = { Text("Turn the TV on or off?") },
-                text = { Text("The phone can't tell whether the TV is on right now.") },
-                confirmButton = { TextButton(onClick = { askPower = false; vm.power(true) }) { Text("Turn on") } },
-                dismissButton = { TextButton(onClick = { askPower = false; vm.power(false) }) { Text("Turn off") } },
+        if (surface != RemoteSurface.FULL_REMOTE) {
+            OfflineRemoteCard(
+                surface = surface,
+                waking = waking,
+                onTurnOn = { vm.wakeTv() },
+                onOpenSetup = onOpenSetup,
+                onOpenSettings = onOpenSettings,
             )
-        }
-
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            FilterChip(selected = !usePad, onClick = { usePad = false }, label = { Text("D-pad") })
-            Spacer(Modifier.width(8.dp))
-            FilterChip(selected = usePad, onClick = { usePad = true }, label = { Text("Swipe pad") })
-            if (usePad && caps.pointer) {
-                Spacer(Modifier.width(16.dp))
-                Text("Pointer", style = MaterialTheme.typography.labelMedium)
-                Switch(checked = pointerMode, onCheckedChange = { pointerMode = it }, modifier = Modifier.padding(start = 4.dp))
-            }
-        }
-        if (usePad) SwipePad(vm, pointerMode && caps.pointer) else DPad(vm, Modifier.fillMaxWidth())
-
-        Text("Inputs", style = MaterialTheme.typography.titleSmall)
-        val ports = settings.inputPorts().ifEmpty { listOf("HDMI1", "HDMI2", "HDMI3", "HDMI4").map { app.remotetv.shared.InputPort(it) } }
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            ports.forEach { p ->
-                AssistChip(onClick = { vm.switchInput(p.port) }, label = { Text(p.label ?: p.port) },
-                    modifier = Modifier.semantics { contentDescription = "Switch to ${p.label ?: p.port}" })
-            }
-            AssistChip(onClick = { vm.key("source") }, label = { Text("Source list") })
-        }
-
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("Apps", style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f))
-            TextButton(onClick = { vm.refreshApps() }) { Text("Refresh") }
-        }
-        if (apps.isEmpty()) {
-            Text("Apps appear once the TV is connected.", style = MaterialTheme.typography.bodySmall)
+            Feed(vm, feed)
+            Spacer(Modifier.height(24.dp))
         } else {
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                apps.forEach { a ->
-                    Card(Modifier.width(104.dp).clickable { vm.launchApp(a) }.semantics { contentDescription = "Open ${a.name}" }) {
-                        Box(Modifier.fillMaxWidth().height(56.dp).padding(8.dp), contentAlignment = Alignment.Center) {
-                            Text(a.name, maxLines = 2, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelMedium)
+            TalkArea(vm, busy)
+            NlBox(vm)
+
+            // quick controls
+            ButtonRow {
+                RepeatKey("Power", {
+                    vm.power(ButtonLogic.powerAction(s.tv, s.power))
+                }, icon = Icons.Filled.PowerSettingsNew)
+                RepeatKey("Home", { vm.key("home") }, icon = Icons.Filled.Home)
+                RepeatKey("Back", { vm.key("back") }, icon = Icons.AutoMirrored.Filled.ArrowBack)
+                RepeatKey("Play/pause", { vm.key("play_pause") }, icon = Icons.Filled.PlayArrow)
+                RepeatKey("Keyboard", { keyboardOpen = true }, icon = Icons.Filled.Keyboard)
+            }
+            VolumeControl(vm, s)
+
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                FilterChip(selected = !usePad, onClick = { usePad = false }, label = { Text("D-pad") })
+                Spacer(Modifier.width(8.dp))
+                FilterChip(selected = usePad, onClick = { usePad = true }, label = { Text("Swipe pad") })
+                if (usePad && caps.pointer) {
+                    Spacer(Modifier.width(16.dp))
+                    Text("Pointer", style = MaterialTheme.typography.labelMedium)
+                    Switch(checked = pointerMode, onCheckedChange = { pointerMode = it }, modifier = Modifier.padding(start = 4.dp))
+                }
+            }
+            if (usePad) SwipePad(vm, pointerMode && caps.pointer) else DPad(vm, Modifier.fillMaxWidth())
+            Feed(vm, feed)
+
+            Text("Inputs", style = MaterialTheme.typography.titleSmall)
+            val ports = settings.inputPorts().ifEmpty { listOf("HDMI1", "HDMI2", "HDMI3", "HDMI4").map { app.remotetv.shared.InputPort(it) } }
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                ports.forEach { p ->
+                    AssistChip(onClick = { vm.switchInput(p.port) }, label = { Text(p.label ?: p.port) },
+                        modifier = Modifier.semantics { contentDescription = "Switch to ${p.label ?: p.port}" })
+                }
+                AssistChip(onClick = { vm.key("source") }, label = { Text("Source list") })
+            }
+
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("Apps", style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f))
+                TextButton(onClick = { vm.refreshApps() }) { Text("Refresh") }
+            }
+            if (apps.isEmpty()) {
+                Text("Apps appear once the TV is connected.", style = MaterialTheme.typography.bodySmall)
+            } else {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    apps.forEach { a ->
+                        Card(Modifier.width(104.dp).clickable { vm.launchApp(a) }.semantics { contentDescription = "Open ${a.name}" }) {
+                            Box(Modifier.fillMaxWidth().height(56.dp).padding(8.dp), contentAlignment = Alignment.Center) {
+                                Text(a.name, maxLines = 2, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelMedium)
+                            }
                         }
                     }
                 }
             }
+            Spacer(Modifier.height(24.dp))
         }
-        Spacer(Modifier.height(24.dp))
     }
 
-    if (keyboardOpen) KeyboardSheet(vm, onDismiss = { keyboardOpen = false })
+    if (keyboardOpen && surface == RemoteSurface.FULL_REMOTE) KeyboardSheet(vm, onDismiss = { keyboardOpen = false })
     prompt?.let { p ->
         AlertDialog(
             onDismissRequest = { vm.answer("Cancel") },
@@ -185,19 +205,72 @@ fun RemoteScreen(vm: RemoteViewModel, modifier: Modifier = Modifier) {
 }
 
 @Composable
+private fun OfflineRemoteCard(
+    surface: RemoteSurface,
+    waking: Boolean,
+    onTurnOn: () -> Unit,
+    onOpenSetup: () -> Unit,
+    onOpenSettings: () -> Unit,
+) {
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        when (surface) {
+            RemoteSurface.SETUP -> {
+                Button(onClick = onOpenSetup, modifier = Modifier.fillMaxWidth()) {
+                    Text("Set up TV")
+                }
+                OutlinedButton(onClick = onOpenSettings, modifier = Modifier.fillMaxWidth()) {
+                    Text("Settings")
+                }
+            }
+            RemoteSurface.POWER_READY -> {
+                Button(
+                    onClick = onTurnOn,
+                    enabled = !waking,
+                    modifier = Modifier.fillMaxWidth().height(56.dp).semantics { contentDescription = "Turn on TV" },
+                ) {
+                    Icon(Icons.Filled.PowerSettingsNew, contentDescription = null)
+                    Spacer(Modifier.width(8.dp))
+                    Text(if (waking) "Turning on TV…" else "Turn on TV", style = MaterialTheme.typography.titleMedium)
+                }
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(onClick = onOpenSetup, modifier = Modifier.weight(1f)) { Text("Pairing") }
+                    OutlinedButton(onClick = onOpenSettings, modifier = Modifier.weight(1f)) { Text("Settings") }
+                }
+            }
+            RemoteSurface.NEEDS_ACTION -> {
+                Button(onClick = onOpenSetup, modifier = Modifier.fillMaxWidth().height(56.dp)) {
+                    Text("Pair with TV", style = MaterialTheme.typography.titleMedium)
+                }
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(
+                        onClick = onTurnOn,
+                        enabled = !waking,
+                        modifier = Modifier.weight(1f).semantics { contentDescription = "Turn on TV" },
+                    ) {
+                        Text(if (waking) "Turning on…" else "Turn on TV")
+                    }
+                    OutlinedButton(onClick = onOpenSettings, modifier = Modifier.weight(1f)) { Text("Settings") }
+                }
+            }
+            RemoteSurface.FULL_REMOTE -> Unit
+        }
+    }
+}
+
+@Composable
 private fun StatusBanner(s: TvSnapshot, appName: String?) {
     val (text, warn) = when (s.tv) {
         LinkState.CONNECTED -> buildString {
-            append("TV ").append(s.power ?: "state unknown")
+            append("TV ").append(s.power ?: "connected")
             s.volume?.let { append(" · vol ").append(it) }
             if (s.muted == true) append(" · muted")
             (appName ?: s.app)?.let { append(" · ").append(it) }
         } to false
         LinkState.CONNECTING -> "Connecting to the TV…" to false
-        LinkState.NEEDS_PAIRING -> "Pair with the TV (link icon above)" to true
-        LinkState.DENIED -> "The TV refused this phone. Allow it in the TV's Device Connection Manager." to true
-        LinkState.UNREACHABLE -> "Can't reach the TV. It may be off or on another network. The Samsung remote still works." to true
-        LinkState.ABSENT -> "No TV set up yet" to true
+        LinkState.NEEDS_PAIRING -> "Pair with the TV to use the remote." to true
+        LinkState.DENIED -> "The TV refused this phone. Allow it in the TV's Device Connection Manager, then pair again." to true
+        LinkState.UNREACHABLE -> "TV isn't connected right now. It may be off, asleep, or on another network." to false
+        LinkState.ABSENT -> "No TV set up yet." to true
     }
     val gadget = when (s.gadget) {
         LinkState.CONNECTED -> "gadget connected"

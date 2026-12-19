@@ -6,10 +6,12 @@ import app.remotetv.shared.LinkState
 import app.remotetv.shared.MemoryStore
 import app.remotetv.shared.RemoteBrain
 import app.remotetv.shared.Status
+import app.remotetv.shared.bool
 import app.remotetv.shared.exec.ExecRig
 import app.remotetv.shared.exec.ExecutorClient
 import app.remotetv.shared.exec.TcpTransport
 import app.remotetv.shared.jsonOf
+import app.remotetv.shared.monoMs
 import app.remotetv.shared.testutil.SimProcess
 import app.remotetv.shared.tv.SamsungTv
 import app.remotetv.shared.tv.TvConfig
@@ -17,6 +19,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.Json
@@ -25,9 +28,13 @@ import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.int
 import kotlinx.serialization.json.boolean
 import java.io.File
+import java.net.DatagramPacket
+import java.net.DatagramSocket
+import java.net.InetAddress
 import java.net.ServerSocket
 import java.net.Socket
 import java.nio.file.Files
+import java.util.concurrent.CopyOnWriteArrayList
 import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -116,8 +123,13 @@ class BrainE2eTest {
 
     private suspend fun simOffThenOn(simArgs: List<String>): Pair<SimProcess, app.remotetv.shared.Outcome> {
         val sim = SimProcess.start(simArgs); closers += { sim.close() }
-        val b = Python.brain(BrainConfig(tvHost = "127.0.0.1", tvRestPort = sim.portBase + 1, tvWsPort = sim.portBase + 2,
-            tvUpnpPort = sim.portBase + 197, keyIntervalMs = 20, wakeTimeoutMs = 2500, uiReadyMs = 10))
+        val store = MemoryStore()
+        val tv = SamsungTv(TvConfig.forSim(sim.portBase).copy(keyIntervalMs = 20), store)
+        val b = RemoteBrain(
+            BrainConfig(tvHost = "127.0.0.1", tvRestPort = sim.portBase + 1, tvWsPort = sim.portBase + 2,
+                tvUpnpPort = sim.portBase + 197, keyIntervalMs = 20, wakeTimeoutMs = 2500, uiReadyMs = 10),
+            store, emptyList(), driver = tv,
+        )
         closers += { runBlocking { b.stop() } }
         assertTrue(b.pairTv().ok)
         val off = b.key("power_off")
@@ -193,6 +205,105 @@ class BrainE2eTest {
         val r2 = b.pairGadget("127.0.0.1", port, "00".repeat(32))
         assertTrue(!r2.ok, "wrong pin must fail")
         assertEquals(LinkState.UNREACHABLE, b.state.value.gadget)
+    }
+
+    @Test fun disconnectedWakeSendsFirstLoopbackUdpPacketBeforeSlowRestAndRejectsMalformedMac() = runBlocking<Unit> {
+        // Loopback blackhole REST socket accepts TCP connections and never answers (simulating deep standby).
+        val blackhole = ServerSocket(0, 16, InetAddress.getByName("127.0.0.1"))
+        val accepted = CopyOnWriteArrayList<Socket>()
+        val acceptor = Thread {
+            while (!blackhole.isClosed) {
+                try { accepted += blackhole.accept() } catch (_: Exception) { break }
+            }
+        }.apply { isDaemon = true; start() }
+        closers += {
+            runCatching { blackhole.close() }
+            accepted.forEach { runCatching { it.close() } }
+        }
+
+        // 1. Valid saved MAC: first WoL magic packet must arrive over loopback UDP immediately (< 200 ms, never waiting on REST).
+        DatagramSocket(0, InetAddress.getByName("127.0.0.1")).use { rx ->
+            rx.soTimeout = 2000
+            val store = MemoryStore()
+            val tv = SamsungTv(
+                TvConfig(
+                    host = "127.0.0.1", restPort = blackhole.localPort, wsPort = 1, upnpPort = 1,
+                    wolHost = "127.0.0.1", wolPort = rx.localPort, macWired = "02:00:5E:10:00:02",
+                    restTimeoutMs = 2000, autoReconnect = false,
+                ),
+                store,
+            )
+            val timings = CopyOnWriteArrayList<Triple<String, Long, String>>()
+            val b = RemoteBrain(
+                BrainConfig(tvHost = "127.0.0.1", wakeTimeoutMs = 400, uiReadyMs = 5_000, statePollMs = 60_000),
+                store, emptyList(), driver = tv,
+            ).also { it.timingLog = { ev, ms, d -> timings += Triple(ev, ms, d) } }
+            closers += { runBlocking { b.stop() } }
+
+            val t0 = monoMs()
+            val job = launch(kotlinx.coroutines.Dispatchers.IO) { b.wakeTv() }
+            val buf = ByteArray(200)
+            val pkt = DatagramPacket(buf, buf.size)
+            rx.receive(pkt)
+            val packetLatencyMs = monoMs() - t0
+            assertEquals(102, pkt.length)
+            assertTrue(packetLatencyMs < 300, "first UDP WoL packet took $packetLatencyMs ms (must fire before REST)")
+            job.join()
+            assertTrue(timings.any { it.first == "wake_first_packet" && it.second < 300 }, "timings=$timings")
+        }
+
+        // 2. Malformed MAC is rejected honestly with FAILED and zero UDP packets.
+        val badTv = SamsungTv(
+            TvConfig(
+                host = "127.0.0.1", restPort = blackhole.localPort, wsPort = 1, upnpPort = 1,
+                wolHost = "127.0.0.1", wolPort = 1, macWired = "00:00:00:00:00:00", autoReconnect = false,
+            ),
+            MemoryStore(),
+        )
+        val bBad = RemoteBrain(
+            BrainConfig(tvHost = "127.0.0.1", wakeTimeoutMs = 400, statePollMs = 60_000),
+            MemoryStore(), emptyList(), driver = badTv,
+        )
+        closers += { runBlocking { bBad.stop() } }
+        val resBad = bBad.wakeTv()
+        assertEquals(Status.FAILED, resBad.status)
+        assertTrue("invalid" in resBad.detail.lowercase(), resBad.detail)
+    }
+
+    @Test fun slowBootBeyondWakeTimeoutStillRelinksAutomaticallyWithSavedToken() = runBlocking<Unit> {
+        val sim = SimProcess.start(listOf("--wake-delay", "0.9", "--allow-delay", "0.05"))
+        closers += { sim.close() }
+        val store = MemoryStore()
+        // Pair once while awake so token is saved in store.
+        val initTv = SamsungTv(TvConfig.forSim(sim.portBase).copy(keyIntervalMs = 20), store)
+        initTv.connect()
+        initTv.close()
+
+        // Put sim into standby and start a fresh brain with a short wakeTimeoutMs (300 ms < 900 ms boot).
+        sim.post("/_sim/power", """{"state":"standby"}""")
+        delay(150)
+        sim.post("/_sim/log/clear")
+
+        val tv = SamsungTv(TvConfig.forSim(sim.portBase).copy(keyIntervalMs = 20, silentExhaustionDenied = false), store)
+        val b = RemoteBrain(
+            BrainConfig(
+                tvHost = "127.0.0.1", tvRestPort = sim.portBase + 1, tvWsPort = sim.portBase + 2,
+                tvUpnpPort = sim.portBase + 197, keyIntervalMs = 20, wakeTimeoutMs = 300,
+                uiReadyMs = 10, statePollMs = 60_000,
+            ),
+            store, emptyList(), driver = tv,
+        ).also { it.wakeRelinkPollMs = 100 }
+        closers += { runBlocking { b.stop() } }
+
+        val o = b.wakeTv()
+        assertEquals(Status.FAILED, o.status, "wake command times out before 900 ms boot finishes")
+        assertEquals(false, o.data["power_verified"].bool)
+        // Background boot relinking must automatically connect once the TV finishes booting.
+        withTimeout(5000) { while (b.state.value.tv != LinkState.CONNECTED) delay(30) }
+        assertEquals(LinkState.CONNECTED, b.state.value.tv)
+        assertEquals("on", simState(sim)["power"]!!.jsonPrimitive.content)
+        val log = Json.parseToJsonElement(sim.get("/_sim/log")).toString()
+        assertTrue("allow_prompt" !in log, "background boot relink must not prompt")
     }
 
     private object Python {

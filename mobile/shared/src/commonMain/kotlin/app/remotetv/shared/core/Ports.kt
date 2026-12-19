@@ -21,6 +21,16 @@ interface TvDriver {
     suspend fun connect()
     /** Reconnect with a stored token; never shows the Allow prompt. Default: connect(). */
     suspend fun prewarm() = connect()
+    /** Connect using only saved credentials (never shows an Allow prompt). */
+    suspend fun connectSaved(): Boolean {
+        if (!paired) return false
+        prewarm()
+        return connectionState == "connected"
+    }
+    /** Verify an existing connected session is healthy; drops half-open sockets. */
+    suspend fun checkLiveness(timeoutMs: Long = 1500L): Boolean = connectionState == "connected"
+    /** Reset automatic silent-retry budget after credible fresh boot evidence (never clears refusal). */
+    fun noteFreshBootEvidence() {}
     suspend fun close()
     suspend fun sendKey(key: String, press: String = "Click"): StepResult
     /** [metaTag]: launch data for the app (a deep link); null = a plain launch. */
@@ -35,6 +45,8 @@ interface TvDriver {
     /** Network pointer (Samsung remote mouse); null = not supported. */
     suspend fun movePointer(dx: Int, dy: Int): StepResult? = null
     suspend fun getState(): TVState
+    /** True when the driver recently observed the TV explicitly reporting network standby. */
+    val hasObservedStandby: Boolean get() = false
     suspend fun wakeOnLan(): StepResult
     /** Network standby: the power key, sent only when the TV itself reports PowerState "standby"
      *  (it toggles). SENT_UNVERIFIED when sent; UNSUPPORTED when the TV isn't in network standby. */
