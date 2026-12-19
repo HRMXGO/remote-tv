@@ -67,7 +67,10 @@ class SamsungTv(
     private var restReachable: Boolean? = null
     /** PowerState in the last REST answer ("on", "standby", ...); null = REST didn't answer. Hub: rest_power_state. */
     private var restPowerState: String? = null
+    private var restPowerAt: Long? = null
     private var strongOn = false
+    /** Redacted timing callback invoked immediately when the first WoL UDP packet leaves. */
+    var onFirstWakePacket: (() -> Unit)? = null
     var device: JsonObject = JsonObject(emptyMap())
         private set
 
@@ -79,12 +82,18 @@ class SamsungTv(
         for (cb in listeners.toList()) try { cb(event, data) } catch (_: Exception) {}
     }
 
-    private suspend fun probe(): Boolean = try { rest.deviceInfo(1500); true } catch (e: Exception) {
+    private suspend fun probe(): Boolean = try {
+        val info = rest.deviceInfo(1500)
+        val pf = ((info["device"] as? JsonObject)?.get("PowerState").str ?: "").lowercase()
+        pf != "standby" && pf != "off"
+    } catch (e: Exception) {
         if (e is kotlin.coroutines.cancellation.CancellationException) throw e; false
     }
 
     override val connectionState: String get() = remote.state
     override val paired: Boolean get() = remote.hasCredentials()
+    override val hasObservedStandby: Boolean
+        get() = restPowerState == "standby" && restPowerAt?.let { monoMs() - it <= STANDBY_FRESH_MS } == true
     val imeOpen: Boolean get() = remote.imeOpen
     val certChanged: Boolean get() = remote.certChanged
 
@@ -94,19 +103,29 @@ class SamsungTv(
     /** Open the remote channel (pairs if needed: the TV shows Allow; listen for
      *  conn_state=awaiting_allow). Throws [TvUnreachable] / [PairingException]. */
     override suspend fun connect() = on {
-        remote.connect()
+        remote.connect(allowPairing = true)
         scope.launch { refreshDeviceInfo() }
         Unit
     }
 
     /** Explicit pairing from the app. Returns the final connection state value. Never throws. */
     suspend fun pair(): String = on {
-        try { remote.connect() } catch (e: TvUnreachable) {} catch (e: PairingException) {}
+        try { remote.connect(allowPairing = true) } catch (_: TvUnreachable) {} catch (_: PairingException) {}
         remote.state
     }
 
     /** tv.prewarm (6.2): reopen the socket if it dropped, without prompting a new pairing. */
     override suspend fun prewarm() = on { ensureWs(); Unit }
+
+    /** Saved-only connect: requires stored credentials under lock and never prompts Allow. */
+    override suspend fun connectSaved(): Boolean = on { ensureWs() }
+
+    /** Bounded liveness check for an existing connected session. */
+    override suspend fun checkLiveness(timeoutMs: Long): Boolean = on { remote.checkLiveness(timeoutMs) }
+
+    override fun noteFreshBootEvidence() = remote.noteFreshBootEvidence()
+
+    internal suspend fun setSavedOnlyMode(enabled: Boolean) = on { remote.setSavedOnlyPolicy(enabled) }
 
     fun forgetPairing() { tokens.token = null }
     fun acceptNewCert() = remote.acceptNewCert()
@@ -123,15 +142,23 @@ class SamsungTv(
 
     private suspend fun ensureWs(): Boolean {
         if (remote.connected) return true
-        if (!remote.hasCredentials()) return false  // never raise a surprise Allow prompt from a command
-        return try { remote.connect(); true } catch (e: TvUnreachable) { false } catch (e: PairingException) { false }
+        return try {
+            remote.connect(allowPairing = false)
+            scope.launch { refreshDeviceInfo() }
+            true
+        } catch (_: TvUnreachable) {
+            false
+        } catch (_: PairingException) {
+            false
+        }
     }
 
     private suspend fun refreshDeviceInfo(): JsonObject {
         val info = try { rest.deviceInfo() } catch (e: TvUnreachable) { return device } catch (e: TvHttpError) { return device }
         device = info
         val mac = (info["device"] as? JsonObject)?.get("wifiMac").str
-        if (!mac.isNullOrEmpty() && cfg.macWireless.isEmpty() && tokens.macWireless != mac) tokens.macWireless = mac
+        val cleanMac = Wol.normalizeMac(mac)
+        if (cleanMac != null && cfg.macWireless.isEmpty() && tokens.macWireless != cleanMac) tokens.macWireless = cleanMac
         return info
     }
 
@@ -463,16 +490,25 @@ class SamsungTv(
 
     // ----------------------------------------------------------------- power
     override suspend fun wakeOnLan(): StepResult = on {
-        val macs = cfg.macs.toMutableList()
-        tokens.macWireless?.let { if (it !in macs) macs.add(it) }
-        if (macs.isEmpty()) return@on r("wake_on_lan", JsonObject(emptyMap()), Status.UNSUPPORTED, "wol",
+        val rawMacs = buildList {
+            addAll(cfg.macs)
+            tokens.macWireless?.let { if (it !in this) add(it) }
+        }
+        if (rawMacs.isEmpty()) return@on r("wake_on_lan", JsonObject(emptyMap()), Status.UNSUPPORTED, "wol",
             "no TV MAC known (set macWired/macWireless)", "delivered" to false)
+        val macs = rawMacs.mapNotNull { Wol.normalizeMac(it) }.distinct()
+        if (macs.isEmpty()) return@on r("wake_on_lan", JsonObject(emptyMap()), Status.FAILED, "wol",
+            "invalid TV MAC address", "delivered" to false)
         val n = try {
-            Wol.send(macs, Wol.targets(cfg.wolHost, cfg.wolPort, cfg.host), cfg.wolPackets, cfg.wolIntervalMs)
+            Wol.send(macs, Wol.targets(cfg.wolHost, cfg.wolPort, cfg.host), cfg.wolPackets, cfg.wolIntervalMs) {
+                onFirstWakePacket?.invoke()
+            }
         } catch (e: Exception) {
             if (e is kotlin.coroutines.cancellation.CancellationException) throw e
-            return@on r("wake_on_lan", JsonObject(emptyMap()), Status.FAILED, "wol", e.message ?: "", "delivered" to false)
+            return@on r("wake_on_lan", JsonObject(emptyMap()), Status.FAILED, "wol", e.message ?: "no datagrams sent", "delivered" to false)
         }
+        if (n <= 0) return@on r("wake_on_lan", JsonObject(emptyMap()), Status.FAILED, "wol",
+            "no Wake-on-LAN datagrams sent", "delivered" to false)
         wakeSentAt = monoMs()
         r("wake_on_lan", JsonObject(emptyMap()), Status.SENT_UNVERIFIED, "wol", "$n packets",
             "delivered" to true, "macs" to macs, "packets" to n)
@@ -541,8 +577,10 @@ class SamsungTv(
         val (info, reachable) = try { rest.deviceInfo(minOf(1500, cfg.restTimeoutMs)) to true }
             catch (e: TvUnreachable) { JsonObject(emptyMap()) to false } catch (e: TvHttpError) { JsonObject(emptyMap()) to false }
         val prev = restReachable
+        val prevPower = restPowerState
         restReachable = reachable
         restPowerState = if (reachable) ((info["device"] as? JsonObject)?.get("PowerState").str ?: "").lowercase() else null
+        restPowerAt = if (reachable) now else null
         if (!reachable) {
             strongOn = false
             if (remote.connected && "ws_session" in cfg.evidenceStrong) return TVState(power = "on", evidence = mapOf("power" to "strong"))
@@ -559,6 +597,9 @@ class SamsungTv(
             strongOn = false
         } else {
             power = "on"
+            if (prev == false || prevPower == "standby" || prevPower == "off") {
+                remote.noteFreshBootEvidenceNow()
+            }
             val strong = strongOn || (pf == "on" && strongField) || (remote.connected && "ws_session" in cfg.evidenceStrong)
             ev["power"] = if (strong) "strong" else "weak"
         }
@@ -582,6 +623,8 @@ class SamsungTv(
         val VALID_PRESS = setOf("Click", "Press", "Release")
         /** An unreachable->answering transition this soon after WoL is "strong" evidence. */
         const val WAKE_WINDOW_MS = 120_000L
+        /** How long an observed REST "standby" stays fresh for the network-standby power key path. */
+        const val STANDBY_FRESH_MS = 30_000L
         /** getState's app check; the brain's state poll allows 4 s in all. */
         const val STATE_APP_CHECK_MS = 2000L
         /** App-status attempts per candidate id, on a dropped or timed-out request. */

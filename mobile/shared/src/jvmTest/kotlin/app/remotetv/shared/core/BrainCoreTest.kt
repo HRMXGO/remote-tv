@@ -18,8 +18,11 @@ import app.remotetv.shared.ModelUnavailable
 import app.remotetv.shared.Outcome
 import app.remotetv.shared.RemoteBrain
 import app.remotetv.shared.Status
+import app.remotetv.shared.TVState
+import app.remotetv.shared.bool
 import app.remotetv.shared.int
 import app.remotetv.shared.jsonOf
+import app.remotetv.shared.monoMs
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
@@ -374,5 +377,102 @@ class BrainCoreTest {
         withTimeout(6000) { while (b.state.value.volume != 20) delay(50) }
         assertEquals("on", b.state.value.power)
         assertEquals(app.remotetv.shared.LinkState.CONNECTED, b.state.value.tv)
+    }
+
+    @Test fun wakeTvReportsMissingOrFailedWolHonestlyAndNeverToggles() = runBlocking<Unit> {
+        val noMac = FakeTv(power = "standby", connected = false).also { it.wolUnsupported = true }
+        val b1 = brain(noMac, cfg = BrainConfig(keyIntervalMs = 1, wakeTimeoutMs = 400, uiReadyMs = 10))
+        val o1 = b1.wakeTv()
+        assertEquals(Status.FAILED, o1.status)
+        assertTrue("MAC" in o1.detail, o1.detail)
+        assertEquals(false, o1.data["power_verified"].bool)
+        assertEquals(false, o1.data["control_ready"].bool)
+
+        val failedWol = FakeTv(power = "standby", connected = false).also { it.wolFailed = true }
+        val b2 = brain(failedWol, cfg = BrainConfig(keyIntervalMs = 1, wakeTimeoutMs = 400, uiReadyMs = 10))
+        val o2 = b2.wakeTv()
+        assertEquals(Status.FAILED, o2.status)
+        assertTrue("no datagrams sent" in o2.detail, o2.detail)
+
+        // Disconnected wake must never send a racing KEY_POWER toggle even if netStandby is set.
+        val netStandbyTv = FakeTv(power = "standby", connected = false).also { it.netStandby = true }
+        val b3 = brain(netStandbyTv, cfg = BrainConfig(keyIntervalMs = 1, wakeTimeoutMs = 1000, uiReadyMs = 10))
+        val o3 = b3.wakeTv()
+        assertEquals(Status.VERIFIED, o3.status, o3.detail)
+        assertEquals("wol", o3.channel)
+        assertEquals(0, netStandbyTv.powerKeys, "fast WoL wake must not send KEY_POWER toggle")
+        assertEquals(1, netStandbyTv.wolCount)
+    }
+
+    @Test fun wakeTvCoalescesDuplicateTapsAndSkipsUiReadyWaitForDefaultLeave() = runBlocking<Unit> {
+        val tv = FakeTv(power = "standby", connected = false, wakeDelayMs = 150)
+        // uiReadyMs is 4000 ms, default landing is "leave": must NOT sleep 4000 ms.
+        val b = RemoteBrain(
+            BrainConfig(keyIntervalMs = 1, wakeTimeoutMs = 1500, uiReadyMs = 4_000, landing = "leave", statePollMs = 60_000),
+            MemoryStore(), emptyList(), driver = tv,
+        )
+        brains += b
+        val t0 = monoMs()
+        val results = coroutineScope {
+            val a = async { b.wakeTv() }
+            val c = async { b.wakeTv() }
+            val d = async { b.wakeTv() }
+            listOf(a.await(), c.await(), d.await())
+        }
+        val elapsed = monoMs() - t0
+        assertEquals(1, tv.wolCount, "duplicate taps must coalesce into a single WoL burst")
+        assertTrue(results.all { it.status == Status.VERIFIED }, "$results")
+        assertTrue(results.all { it.data["power_verified"].bool == true })
+        assertTrue(results.all { it.data["control_ready"].bool == true })
+        assertTrue(elapsed < 1500, "default leave must skip fixed uiReadyMs wait ($elapsed ms)")
+
+        // Custom landing ("home") preserves uiReadyMs wait and sends KEY_HOME.
+        val tvHome = FakeTv(power = "standby", connected = false, wakeDelayMs = 30)
+        val bHome = RemoteBrain(
+            BrainConfig(keyIntervalMs = 1, wakeTimeoutMs = 1500, uiReadyMs = 220, landing = "home", statePollMs = 60_000),
+            MemoryStore(), emptyList(), driver = tvHome,
+        )
+        brains += bHome
+        val t1 = monoMs()
+        val oHome = bHome.wakeTv()
+        val homeElapsed = monoMs() - t1
+        assertEquals(Status.VERIFIED, oHome.status, oHome.detail)
+        assertTrue("went Home" in oHome.detail, oHome.detail)
+        assertTrue("KEY_HOME" in tvHome.keys, "${tvHome.keys}")
+        assertTrue(homeElapsed >= 200, "custom landing must keep uiReadyMs wait ($homeElapsed ms)")
+    }
+
+    @Test fun disconnectedWakeNeverInventsStrongEvidenceFromWeakUnknownBaseline() = runBlocking<Unit> {
+        // TV answers REST "on" with only WEAK evidence and cannot authenticate WS (unpaired):
+        // disconnected wake has UNKNOWN baseline and must NOT invent a transition to VERIFIED.
+        val weakUnpaired = object : TvDriver by FakeTv(power = "on", connected = false) {
+            override val paired: Boolean = false
+            override suspend fun getState(): TVState = TVState(power = "on", evidence = mapOf("power" to "weak"))
+        }
+        val b = RemoteBrain(
+            BrainConfig(keyIntervalMs = 1, wakeTimeoutMs = 350, uiReadyMs = 10, statePollMs = 60_000),
+            MemoryStore(), emptyList(), driver = weakUnpaired,
+        )
+        brains += b
+        val o = b.wakeTv()
+        assertEquals(Status.FAILED, o.status, "weak REST on unknown baseline without WS auth must not claim VERIFIED")
+        assertEquals(false, o.data["power_verified"].bool)
+    }
+
+    @Test fun hostChangeClearsRouterMacsSoExecutorNeverSendsStaleWol() = runBlocking<Unit> {
+        val ex = FakeExecutor(caps = mapOf("wol" to true, "cec" to false))
+        val tv = FakeTv(power = "standby", connected = false).also { it.wolUnsupported = true }
+        val b = RemoteBrain(
+            BrainConfig(tvHost = "192.0.2.10", tvMac = "AA:BB:CC:DD:EE:01", wakeTimeoutMs = 300, uiReadyMs = 10, statePollMs = 60_000),
+            MemoryStore(), emptyList(), driver = tv, executor = ex,
+        )
+        brains += b
+        b.start()
+        withTimeout(3000) { while (b.capabilities.value.gadget.isEmpty()) delay(10) }
+        // Switch to TV B with no MAC: router.cfg.tvMacs must immediately drop TV A's MAC.
+        b.configure(BrainConfig(tvHost = "192.0.2.20", tvMac = null, wakeTimeoutMs = 300, uiReadyMs = 10, statePollMs = 60_000))
+        val o = b.wakeTv()
+        assertEquals(Status.FAILED, o.status)
+        assertTrue(ex.calls.none { it.first == "wol.tx" }, "stale MAC must not be sent to executor: ${ex.calls}")
     }
 }

@@ -14,11 +14,13 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.int
+import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import org.junit.AfterClass
 import org.junit.Assume.assumeTrue
 import org.junit.BeforeClass
+import java.util.concurrent.CopyOnWriteArrayList
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -141,5 +143,80 @@ class AppBrainSimTest {
         model.next = "Sure! I'd be happy to help you with your TV."
         val o = b.request("do the thing with the stuff on the telly")
         assertTrue(o.status == Status.FAILED || o.status == Status.UNSUPPORTED, "outcome: $o")
+    }
+
+    @Test fun savedStoreColdStartWarmReuseDropAndFirstKeyWithoutExplicitPairingFallback() = runBlocking<Unit> {
+        assumeTrue("Python simulator not available (hub/.venv)", SimRig.available())
+        SimRig.start(listOf("--pairing", "auto", "--allow-delay", "0.05")).use { freshSim ->
+            val savedStore = MemoryStore()
+            val settings = AppSettings(
+                tvHost = "127.0.0.1", tvTls = true,
+                tvRestPort = freshSim.portBase + 1, tvWsPort = freshSim.portBase + 2, tvUpnpPort = freshSim.portBase + 197,
+            )
+            // Initial one-time explicit pairing to populate the saved encrypted store.
+            val setupBrain = RemoteBrain(settings.toBrainConfig(), savedStore, emptyList())
+            try {
+                assertTrue(setupBrain.pairTv().ok)
+                assertNotNull(savedStore.get("tv.token.127.0.0.1"))
+            } finally {
+                setupBrain.stop()
+            }
+            val token = savedStore.get("tv.token.127.0.0.1")!!
+            freshSim.post("/_sim/log/clear")
+
+            // Cold start with a brand-new brain and NO pairTv() fallback anywhere.
+            val timings = CopyOnWriteArrayList<Triple<String, Long, String>>()
+            val coldBrain = RemoteBrain(settings.toBrainConfig().copy(statePollMs = 150, keyIntervalMs = 20), savedStore, emptyList())
+                .also { it.timingLog = { ev, ms, d -> timings += Triple(ev, ms, d) } }
+            try {
+                coldBrain.startSaved()
+                withTimeout(5_000) { while (coldBrain.state.value.tv != LinkState.CONNECTED) delay(15) }
+
+                fun simLog() = Json.parseToJsonElement(freshSim.get("/_sim/log")).jsonArray.map { it.jsonObject }
+                assertEquals(0, simLog().count { it["kind"]?.jsonPrimitive?.content == "allow_prompt" },
+                    "cold start from saved store must never prompt Allow")
+                assertEquals(1, simLog().count { it["kind"]?.jsonPrimitive?.content == "client_open" })
+
+                // First key works immediately after authenticated readiness.
+                val volBefore = Json.parseToJsonElement(freshSim.get("/_sim/state")).jsonObject["volume"]!!.jsonPrimitive.int
+                val k1 = coldBrain.key("volume_up")
+                assertEquals(Status.SENT_UNVERIFIED, k1.status, k1.detail)
+                withTimeout(3_000) {
+                    while (Json.parseToJsonElement(freshSim.get("/_sim/state")).jsonObject["volume"]!!.jsonPrimitive.int != volBefore + 1) delay(25)
+                }
+
+                // Warm foreground resume reuses the healthy connection with zero extra WS opens.
+                coldBrain.resumeSaved()
+                assertEquals(LinkState.CONNECTED, coldBrain.state.value.tv)
+                assertEquals(1, simLog().count { it["kind"]?.jsonPrimitive?.content == "client_open" })
+
+                // Session drop (TV enters standby and drops WS) moves link offline immediately, then recovers when TV is back on.
+                freshSim.post("/_sim/power", """{"state":"standby"}""")
+                withTimeout(5_000) { while (coldBrain.state.value.tv == LinkState.CONNECTED) delay(25) }
+                assertTrue(coldBrain.state.value.tv != LinkState.CONNECTED, "dropped session must leave CONNECTED")
+
+                freshSim.post("/_sim/power", """{"state":"on"}""")
+                withTimeout(8_000) { while (coldBrain.state.value.tv != LinkState.CONNECTED) delay(40) }
+                assertEquals(LinkState.CONNECTED, coldBrain.state.value.tv)
+
+                // Key works again after recovery, and still ZERO Allow prompts across the entire lifecycle.
+                val k2 = coldBrain.key("volume_down")
+                assertEquals(Status.SENT_UNVERIFIED, k2.status, k2.detail)
+                withTimeout(3_000) {
+                    while (Json.parseToJsonElement(freshSim.get("/_sim/state")).jsonObject["volume"]!!.jsonPrimitive.int != volBefore) delay(25)
+                }
+                assertEquals(0, simLog().count { it["kind"]?.jsonPrimitive?.content == "allow_prompt" },
+                    "no Allow prompt allowed across cold start, warm resume, drop, and recovery")
+
+                // Redacted timing hooks captured events without leaking host or token.
+                assertTrue(timings.any { it.first == "authenticated" }, "timings=$timings")
+                assertTrue(timings.any { it.first == "reused_session" }, "timings=$timings")
+                val serialized = timings.joinToString(" ")
+                assertFalse("127.0.0.1" in serialized, "host must not appear in timing logs")
+                assertFalse(token in serialized, "token must not appear in timing logs")
+            } finally {
+                coldBrain.stop()
+            }
+        }
     }
 }

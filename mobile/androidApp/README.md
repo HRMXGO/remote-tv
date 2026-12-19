@@ -28,8 +28,16 @@ adb install -r androidApp/build/outputs/apk/debug/androidApp-debug.apk
 | `ai/JsonPrompt.kt` | Prompt for JSON-output models (tools JSON + shared instructions + repair turn) |
 | `speech/HoldToTalk.kt` | On-device `SpeechRecognizer` (Android 12+), partials while held, final on release |
 | `discovery/TvDiscovery.kt` | SSDP search for Samsung TVs + `GET :8001/api/v2/` (name, model, Wi-Fi MAC for WoL) |
-| `ui/*` | Remote, pairing and settings screens; D-pad, swipe pad, keyboard sheet, outcome feed |
-| `tile/TileServices.kt` | Quick Settings tiles: TV play/pause, TV mute |
+| `ui/*` | Remote, pairing and settings screens; ready-gated controls + fast offline Turn on TV, D-pad, swipe pad, keyboard sheet, outcome feed |
+| `tile/TileServices.kt` | Quick Settings tiles: TV play/pause, TV mute (saved-only connect, authenticated + host-matched click gating) |
+
+## Instant startup, ready gating and wake
+
+- `MainActivity.onCreate()` starts the saved-only TV connection (`RemoteBrain.startSaved()`) before Compose mounts; `onStart()` runs foreground recovery (`RemoteBrain.resumeSaved()`) reusing healthy sessions with WebSocket keepalive pings and bounded liveness checks.
+- Saved-only startup and background relinking require stored credentials under lock and never raise an Allow prompt; explicit pairing runs only from the Pairing screen.
+- Full remote controls render and dispatch only while the TV session is authenticated (`LinkState.CONNECTED`). While connecting or offline (including dropped/degraded sessions), the app shows a lightweight **Turn on TV** action with immediate Pairing and Settings access.
+- Disconnected **Turn on TV** (`RemoteBrain.wakeTv()`) coalesces rapid taps, fires the saved-target Wake-on-LAN burst before REST/UPnP/catalog/WS waits, never follows WoL with a racing power toggle, and keeps relinking automatically through slow TV boots.
+- Debug builds log redacted monotonic startup/wake milestones under logcat tag `RtvTiming` (`config_loaded`, `start_requested`, `connect_started`, `authenticated`, `reused_session`, `first_ready_frame`, `wake_tap`, `wake_first_packet`, `wake_verified`, `wake_ready`) without logging tokens, hosts, MACs or typed text.
 
 ## Against the simulator
 

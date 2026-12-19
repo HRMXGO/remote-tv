@@ -47,6 +47,14 @@ data class TvConfig(
     val audioOutput: String = "tv_speakers",
     // signals proven strong for this TV (4.4), e.g. ["rest_power_field", "ws_session"]
     val evidenceStrong: List<String> = emptyList(),
+    // Saved-session handshake deadline (separate from the 30 s first-pair allowTimeoutMs).
+    val savedConnectTimeoutMs: Long = 3_000,
+    // Consecutive silent saved connects before automatic retries pause until credible fresh boot evidence.
+    val savedSilentLimit: Int = SILENT_CONNECT_LIMIT,
+    // Legacy reconnect sets DENIED when silent retries exhaust; Android saved-only mode stays UNREACHABLE.
+    val silentExhaustionDenied: Boolean = true,
+    // Healthy connected sessions idle for less than this are reused immediately without a liveness probe.
+    val livenessFreshMs: Long = 15_000,
 ) {
     val macs: List<String> get() = listOf(macWired, macWireless).filter { it.isNotEmpty() }
 

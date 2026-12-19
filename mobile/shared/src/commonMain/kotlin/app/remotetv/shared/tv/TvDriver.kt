@@ -6,6 +6,7 @@ import kotlinx.serialization.json.JsonObject
 object ConnState {
     const val IDLE = "idle"
     const val CONNECTING = "connecting"
+    const val NEEDS_PAIRING = "needs_pairing"
     const val AWAITING_ALLOW = "awaiting_allow"
     const val CONNECTED = "connected"
     const val DEGRADED = "degraded"

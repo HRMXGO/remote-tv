@@ -65,4 +65,13 @@ class AppSettingsTest {
         assertNull(AppSettings.normalizeUrl("not a url"))
         assertNull(AppSettings.normalizeUrl("http://user:pw@192.0.2.7:8090"))
     }
+
+    @Test fun resolvedTvMacNeverCarriesStaleMacOntoNewHost() {
+        // Same host with no discovered MAC keeps current MAC.
+        assertEquals("AA:BB:CC:DD:EE:01", AppSettings.resolvedTvMac("192.0.2.10", "AA:BB:CC:DD:EE:01", "192.0.2.10", null))
+        // Different host with no discovered MAC clears MAC instead of copying TV A's MAC.
+        assertNull(AppSettings.resolvedTvMac("192.0.2.10", "AA:BB:CC:DD:EE:01", "192.0.2.20", null))
+        // Different host with its own MAC uses the new MAC.
+        assertEquals("AA:BB:CC:DD:EE:02", AppSettings.resolvedTvMac("192.0.2.10", "AA:BB:CC:DD:EE:01", "192.0.2.20", "AA:BB:CC:DD:EE:02"))
+    }
 }

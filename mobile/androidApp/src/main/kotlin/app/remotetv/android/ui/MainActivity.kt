@@ -40,17 +40,19 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
+        // Start saved-session connection at earliest activity entry, before Compose initializes.
+        (application as RemoteTvApp).holder.startSavedInBackground("activity_create")
         setContent { RemoteTheme { App(vm) } }
     }
 
-    // The remote on screen keeps the AI model warm while it is used; in the background it sends nothing.
+    // Foreground recovery + AI keepalive policy; in the background nothing is sent.
     override fun onStart() {
         super.onStart()
-        (application as RemoteTvApp).holder.brain.setForeground(true)
+        (application as RemoteTvApp).holder.onForeground()
     }
 
     override fun onStop() {
-        (application as RemoteTvApp).holder.brain.setForeground(false)
+        (application as RemoteTvApp).holder.onBackground()
         super.onStop()
     }
 }
@@ -88,7 +90,12 @@ fun App(vm: RemoteViewModel) {
     ) { pad ->
         val m = Modifier.padding(pad)
         when (screen) {
-            Screen.REMOTE -> RemoteScreen(vm, m)
+            Screen.REMOTE -> RemoteScreen(
+                vm = vm,
+                modifier = m,
+                onOpenSetup = { screen = Screen.SETUP },
+                onOpenSettings = { screen = Screen.SETTINGS },
+            )
             Screen.SETUP -> SetupScreen(vm, m, onDone = { screen = Screen.REMOTE })
             Screen.SETTINGS -> SettingsScreen(vm, m)
         }

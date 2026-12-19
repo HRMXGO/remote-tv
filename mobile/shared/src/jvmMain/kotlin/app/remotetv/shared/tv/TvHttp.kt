@@ -31,6 +31,7 @@ actual fun createTvHttpClient(onPeerCert: (host: String, sha256Hex: String) -> U
                 hostnameVerifier { _, _ -> true }
                 connectTimeout(4, TimeUnit.SECONDS)
                 retryOnConnectionFailure(false)
+                pingInterval(30, TimeUnit.SECONDS)
             }
         }
     }

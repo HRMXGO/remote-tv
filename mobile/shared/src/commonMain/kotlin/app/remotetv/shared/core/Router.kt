@@ -83,13 +83,30 @@ class Catalog(
     private val scope: CoroutineScope? = null,
     private val onLoaded: ((List<AppInfo>) -> Unit)? = null,
 ) {
-    private val configured = cfg.apps.map { AppInfo(it.id, it.name) }
-    private val configAliases = buildMap { for (a in cfg.apps) for (al in a.aliases) put(al.lowercase(), a.id) }
+    private var configured = cfg.apps.map { AppInfo(it.id, it.name) }
+    private var configAliases = buildMap { for (a in cfg.apps) for (al in a.aliases) put(al.lowercase(), a.id) }
     var apps: MutableList<AppInfo> = configured.toMutableList()
     val aliases: MutableMap<String, String> = configAliases.toMutableMap()
     var loaded = false
     private var seeded = false
+    private var generation = 0
     private var refreshing: Deferred<Unit>? = null
+
+    /** Invalidate any in-flight refresh and reset to defaults (e.g., after switching to another TV). */
+    fun invalidate(newCfg: CoreConfig? = null) {
+        generation++
+        refreshing?.cancel()
+        refreshing = null
+        if (newCfg != null) {
+            configured = newCfg.apps.map { AppInfo(it.id, it.name) }
+            configAliases = buildMap { for (a in newCfg.apps) for (al in a.aliases) put(al.lowercase(), a.id) }
+        }
+        apps = configured.toMutableList()
+        aliases.clear()
+        aliases.putAll(configAliases)
+        loaded = false
+        seeded = false
+    }
 
     /** Until the TV's own list arrives (a 2020 TU7000 needs ~25 s), resolve names against [guess]:
      *  the last listing for this TV, or [DEFAULT_APPS]. Without it, "open youtube" right after the
@@ -104,20 +121,22 @@ class Catalog(
 
     /** Single-flight: concurrent callers (warm-up, apps(), the list_apps tool) share one driver
      *  listing instead of stacking requests on a TV that answers them one at a time. A cancelled
-     *  caller stops waiting; the shared listing keeps running. */
+     *  caller stops waiting; the shared listing keeps running unless [invalidate] is called. */
     suspend fun refresh(driver: TvDriver) {
+        val gen = generation
         val task = refreshing?.takeUnless { it.isCompleted }
             ?: (scope ?: CoroutineScope(currentCoroutineContext().minusKey(Job)))
-                .async { refreshNow(driver) }.also { refreshing = it }
+                .async { refreshNow(driver, gen) }.also { refreshing = it }
         task.await()
     }
 
-    private suspend fun refreshNow(driver: TvDriver) {
+    private suspend fun refreshNow(driver: TvDriver, expectedGen: Int) {
         val listed = try {
             withTimeout(REFRESH_TIMEOUT_MS) { driver.listApps() }
         } catch (e: CancellationException) {
             if (e is TimeoutCancellationException) emptyList() else throw e
         } catch (e: Exception) { emptyList() }
+        if (generation != expectedGen) return
         if (listed.isNotEmpty()) {
             if (seeded) {                                        // drop guesses the TV didn't list
                 apps = configured.toMutableList()
@@ -204,7 +223,7 @@ internal fun errText(e: Throwable): String =
     if (e is TimeoutCancellationException) "timeout" else "${e::class.simpleName}: ${e.message}"
 
 class ChannelRouter(
-    val cfg: CoreConfig,
+    var cfg: CoreConfig,
     var driver: TvDriver,
     val state: StateStore,
     val catalog: Catalog,
